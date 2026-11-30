@@ -15,6 +15,7 @@ Thumbs.db
 
 # Personal settings, credentials, and packaged downloads
 last_settings.json
+calibration_sessions.json
 *.view.json
 .env
 .env.*

@@ -1,12 +1,13 @@
 """Exercise real Matplotlib mouse events using Agg, without a desktop server."""
 from pathlib import Path
+from inspect import signature
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import json
 import numpy as np
-from matplotlib.backend_bases import MouseEvent, NavigationToolbar2
+from matplotlib.backend_bases import MouseButton, MouseEvent, NavigationToolbar2
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from viewer import SignalViewer
@@ -43,7 +44,8 @@ def drag(viewer,start,end):
     ax=viewer.axes[viewer.active]
     x1,y1=ax.transData.transform(start);x2,y2=ax.transData.transform(end)
     for name,x,y in (("button_press_event",x1,y1),("motion_notify_event",x2,y2),("button_release_event",x2,y2)):
-        event=MouseEvent(name,viewer.canvas,x,y,button=1)
+        held={"buttons":{MouseButton.LEFT}} if name=="motion_notify_event" and "buttons" in signature(MouseEvent).parameters else {}
+        event=MouseEvent(name,viewer.canvas,x,y,button=1,**held)
         viewer.canvas.callbacks.process(name,event)
 
 

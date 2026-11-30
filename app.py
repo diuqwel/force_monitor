@@ -27,6 +27,7 @@ from phase import build_pair, export_direction, export_pair
 from viewer import SignalViewer, analysis_figures, correction_figures
 from sharing import ShareControls
 from plot_style import focus_axes
+from diagnostic_view import DiagnosticPane
 
 
 FIELDS = [
@@ -220,6 +221,7 @@ class App:
         self.save_fft = tk.BooleanVar(value=True)
         self.summary = tk.StringVar(value="フォルダを選び、設定のサンプリング周波数とCSV列を確認してください。")
         self.status = tk.StringVar(value="待機")
+        self.diagnostic_status = tk.StringVar(value="干渉・基準電圧：校正CSVを読み込んでください")
         self.config_path = Path(__file__).resolve().parent / "last_settings.json"
         if self.config_path.is_file():
             try:
@@ -285,6 +287,8 @@ class App:
             combo.bind("<<ComboboxSelected>>", lambda _: self.assignment_changed())
         bar.columnconfigure(3, weight=1)
         ttk.Label(self.root, textvariable=self.summary, padding=(10, 3), wraplength=1340).pack(fill="x")
+        ttk.Label(self.root, textvariable=self.diagnostic_status, foreground="#a34d00",
+                  padding=(10, 2), wraplength=1340).pack(fill="x")
         paned = ttk.Panedwindow(self.root, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=7)
         left = ttk.Frame(paned, width=275)
@@ -307,6 +311,7 @@ class App:
         self.notebook = ttk.Notebook(right)
         self.notebook.pack(fill="both", expand=True)
         self.signal_pane = SignalViewer(self.notebook, self)
+        self.diagnostic_pane = DiagnosticPane(self.notebook, self)
         self.surface_pane = PlotPane(self.notebook, "校正平面（回転可能）", self,
             ("抗力の校正面", "揚力の校正面"), surface_figure)
         self.comparison_pane = PlotPane(self.notebook, "適合・残差比較", self,
@@ -553,6 +558,8 @@ class App:
         self.generation += 1
         self.draw_signal()
         self.draw_pairs()
+        if hasattr(self, "diagnostic_pane"):
+            self.diagnostic_pane.refresh()
 
     def selected_path(self):
         selection = self.files.selection()
@@ -561,6 +568,8 @@ class App:
     def file_selected(self):
         if self.selected_path() is not None:
             self.draw_signal()
+            if hasattr(self, "diagnostic_pane"):
+                self.diagnostic_pane.follow_selected()
 
     def active_fit(self, path):
         settings=getattr(self,"settings",Settings())
@@ -568,6 +577,10 @@ class App:
             columns=getattr(fit,"voltage_columns",None)
             if columns and tuple(columns)!=(settings.drag_column,settings.lift_column):
                 return None,"校正式の入力CHが現在の設定と異なります"
+            basis = getattr(fit, "force_basis", None)
+            expected = "relative_0000" if settings.calibration_force_relative else "csv_value"
+            if basis is not None and basis != expected:
+                return None,"校正式の力の基準が現在の設定と異なります"
             return fit,name
         if self.mode_key == "calibration":
             for name, cal in self.calibrations.items():
@@ -628,6 +641,8 @@ class App:
     def draw(self):
         self.draw_signal()
         self.draw_pairs()
+        if hasattr(self, "diagnostic_pane"):
+            self.diagnostic_pane.refresh()
         for pane in (self.surface_pane, self.comparison_pane, self.linear_pane):
             pane.refresh()
         lines = ["校正の力はすべてゲージ位置 [N]。残差は予測値 − 加力値。", "適合誤差は校正に使った点での評価です。独立検証ではありません。", ""]
@@ -759,7 +774,7 @@ class App:
 
     def apply_settings(self, candidate):
         candidate.validate()
-        fields=("drag_column","lift_column","strain_header_rows","force_header_rows","force_column","calibration_samples","force_scale_to_n")
+        fields=("drag_column","lift_column","strain_header_rows","force_header_rows","force_column","calibration_samples","force_scale_to_n","calibration_force_relative")
         changed=any(getattr(self.settings,k)!=getattr(candidate,k) for k in fields)
         self.settings=candidate
         if changed:
