@@ -15,7 +15,7 @@ from core import (Calibration, DataError, FileMonitor, Settings, build_calibrati
                   export_calibration, export_series, load_fit, read_force_references)
 from demo import voltage_csv, force_csv
 from diagnostics import (Limits, RESPONSES, SessionStore, calibration_alerts, calibration_folder,
-                         comparison_alerts, export_diagnostics, reference_status, response_data, voltage_stability)
+                         comparison_alerts, export_diagnostics, reference_rows, reference_status, response_data, voltage_stability)
 from diagnostic_view import DiagnosticPane, draw_response
 
 
@@ -30,6 +30,24 @@ class Widget:
     def configure(self, **kwargs):pass
     def delete(self, *args):self.text = ""
     def insert(self, index, text):self.text += text
+
+
+class Tree:
+    def __init__(self):self.items = {};self.selected = ();self.tags = {}
+    def configure(self, **kwargs):pass
+    def tag_configure(self, tag, **kwargs):self.tags[tag] = kwargs
+    def exists(self, item):return item in self.items
+    def insert(self, parent, index, iid=None, **kwargs):
+        item = iid or str(len(self.items));self.items[item] = kwargs;return item
+    def item(self, item, option=None, **kwargs):
+        self.items[item].update(kwargs)
+        return self.items[item].get(option, ()) if option else self.items[item]
+    def get_children(self):return tuple(self.items)
+    def delete(self, item):del self.items[item]
+    def selection(self):return self.selected
+    def selection_set(self, item):self.selected = (item,)
+    def focus(self, item):pass
+    def see(self, item):pass
 
 
 class DiagnosticsTests(unittest.TestCase):
@@ -56,17 +74,19 @@ class DiagnosticsTests(unittest.TestCase):
         points, messages = collect_points(folder, self.settings)
         return build_calibration(name, points, self.settings, messages)
 
-    def zero(self, calibration):
-        return next(p.strain for p in calibration.points if p.axis == "Drag" and p.prefix == "0000")
+    def zero(self, calibration, axis="Drag"):
+        return next(p.strain for p in calibration.points if p.axis == axis and p.prefix == "0000")
 
-    def pin(self, calibration):
-        return self.store.register(calibration, self.zero(calibration), self.settings, "安定", True)
+    def pin(self, calibration, axis="Drag"):
+        return self.store.register(calibration, self.zero(calibration, axis), self.settings, "安定", True)
 
     def test_independent_bal_offsets_do_not_change_sensitivity_or_delta_curves(self):
-        ra, rb = self.pin(self.a), self.pin(self.b)
-        self.assertFalse(np.allclose(ra["mean"], rb["mean"]))
+        ra = {axis:self.pin(self.a, axis) for axis in ("Drag", "Lift")}
+        rb = {axis:self.pin(self.b, axis) for axis in ("Drag", "Lift")}
+        self.assertFalse(np.allclose(ra["Drag"]["mean"], rb["Drag"]["mean"]))
         for response in RESPONSES:
-            a, b = response_data(self.a, response, ra), response_data(self.b, response, rb)
+            axis = RESPONSES[response][0]
+            a, b = response_data(self.a, response, ra[axis]), response_data(self.b, response, rb[axis])
             np.testing.assert_allclose(a["y"], b["y"], atol=1e-13)
             self.assertAlmostEqual(a["linear"]["slope"], b["linear"]["slope"], places=12)
         self.assertEqual(comparison_alerts(self.a, self.b, self.store.limits), [])
@@ -81,15 +101,109 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(next(iter(restored.references.values()))), 2)
         self.assertEqual(reference_status(first, self.settings), (True, "登録基準電圧を固定して使用"))
 
+    def test_all_four_references_persist_and_registering_lift_does_not_replace_drag(self):
+        references = {(cal.name, axis):self.pin(cal, axis) for cal in (self.a, self.b) for axis in ("Drag", "Lift")}
+        new_lift = self.pin(self.a, "Lift")
+        restored = SessionStore(self.store.path)
+        for cal in (self.a, self.b):
+            for axis in ("Drag", "Lift"):
+                expected = new_lift if cal is self.a and axis == "Lift" else references[cal.name, axis]
+                self.assertEqual(restored.active(calibration_folder(cal), self.settings, axis), expected)
+        self.assertEqual(len(restored.references), 4)
+
+    def test_legacy_folder_reference_migrates_only_to_its_source_direction(self):
+        reference = self.pin(self.a, "Lift")
+        legacy = dict(reference);legacy.pop("axis")
+        data = json.loads(self.store.path.read_text())
+        data["schema_version"] = 1
+        data["references"] = {"old_folder_and_channels_key":[legacy]}
+        self.store.path.write_text(json.dumps(data))
+        restored = SessionStore(self.store.path)
+        self.assertEqual(restored.active(calibration_folder(self.a), self.settings, "Lift"), reference)
+        self.assertIsNone(restored.active(calibration_folder(self.a), self.settings, "Drag"))
+        self.assertIsNone(restored.active(calibration_folder(self.b), self.settings, "Lift"))
+        restored.save()
+        self.assertEqual(json.loads(self.store.path.read_text())["schema_version"], 2)
+
+    def test_saved_direction_cannot_disagree_with_source_folder(self):
+        self.pin(self.a)
+        data = json.loads(self.store.path.read_text())
+        next(iter(data["references"].values()))[0]["axis"] = "Lift"
+        self.store.path.write_text(json.dumps(data))
+        with self.assertRaises(DataError):SessionStore(self.store.path)
+
+    def test_four_status_rows_keep_unregistered_and_changed_sources_distinct(self):
+        self.pin(self.a, "Drag");self.pin(self.b, "Lift")
+        calibrations = {cal.name:cal for cal in (self.a, self.b)}
+        rows = reference_rows(calibrations, self.store, self.settings, self.a.name, self.b.name)
+        self.assertEqual([(r["position"], r["axis"], r["state"]) for r in rows],
+                         [("順位置", "Drag", "registered"), ("順位置", "Lift", "missing"),
+                          ("反転位置", "Drag", "missing"), ("反転位置", "Lift", "registered")])
+        self.zero(self.a).path.write_text('updated')
+        rows = reference_rows(calibrations, self.store, self.settings, self.a.name, self.b.name)
+        self.assertEqual([r["state"] for r in rows], ["warning", "missing", "missing", "registered"])
+        self.assertIn("更新", rows[0]["reason"])
+        # Reassigned normal/mirror groups must use those mappings, not folder-name guesses.
+        swapped = reference_rows(calibrations, self.store, self.settings, self.b.name, self.a.name)
+        self.assertEqual((swapped[1]["position"], swapped[1]["calibration"], swapped[1]["state"]),
+                         ("順位置", self.b.name, "registered"))
+
+    def test_direction_specific_entries_never_borrow_other_axis_reference(self):
+        drag = self.pin(self.a, "Drag")
+        pane = DiagnosticPane.__new__(DiagnosticPane)
+        pane.app = SimpleNamespace(calibrations={self.a.name:self.a}, settings=self.settings)
+        pane.store = self.store;pane.group = Variable(self.a.name);pane.compare = Variable(False)
+        pane.reference_axis = Variable("Drag");pane.view = Variable("揚力→抗力の干渉")
+        self.assertIsNone(pane.entries()[0][2])
+        pane.view.set("抗力→揚力の干渉")
+        self.assertEqual(pane.entries()[0][2], drag)
+        with self.assertRaisesRegex(DataError, "方向"):
+            response_data(self.a, "揚力→抗力の干渉", drag)
+
+    def test_registration_table_and_csv_markers_show_source_and_status(self):
+        reference = self.pin(self.a, "Lift")
+        pane = DiagnosticPane.__new__(DiagnosticPane)
+        file_tree = Tree();paths = {}
+        for axis in ("Drag", "Lift"):
+            paths[file_tree.insert("", "end", text="0000.CSV", tags=())] = self.zero(self.a, axis).path
+        pane.app = SimpleNamespace(files=file_tree, path_by_item=paths)
+        pane.reference_table = Tree();pane.reference_items = {};pane.registration_target = Variable("")
+        pane.group = Variable(self.a.name);pane.reference_axis = Variable("Lift");pane.unloaded = Variable(True)
+        rows = reference_rows({self.a.name:self.a}, self.store, self.settings, self.a.name, self.b.name)
+        pane.refresh_reference_table(rows);pane.refresh_file_markers(rows)
+        self.assertEqual(pane.reference_table.item('reference-1', 'tags'), ('registered',))
+        self.assertEqual(pane.reference_table.item('reference-1', 'values')[4], 'Lift/0000.CSV')
+        self.assertIn('［基準］', file_tree.item('1', 'text'))
+        self.assertEqual(file_tree.item('1', 'tags'), ('reference_registered',))
+        self.assertEqual(file_tree.item('0', 'tags'), ())
+        pane.refresh = lambda:None
+        pane.reference_table.selection_set('reference-0');pane.select_reference_row()
+        self.assertEqual(pane.reference_axis.get(), 'Drag')
+        self.assertFalse(pane.unloaded.get())
+        self.assertEqual(self.store.active(calibration_folder(self.a), self.settings, 'Lift'), reference)
+
+    def test_measurement_return_requires_and_uses_explicit_reference_direction(self):
+        drag = self.pin(self.a, "Drag");lift = self.pin(self.a, "Lift")
+        file = self.root / 'force' / 'force.CSV'
+        voltage_csv(file, np.tile(lift['mean'], (100, 1)), fs=10)
+        series = read_series(file, self.settings)
+        with self.assertRaisesRegex(DataError, 'DragまたはLift'):
+            self.store.check(calibration_folder(self.a), series, self.settings, '安定', True)
+        result = self.store.check(calibration_folder(self.a), series, self.settings, '安定', True, axis='Lift')
+        self.assertEqual(result['reference_id'], lift['id'])
+        self.assertNotEqual(result['reference_id'], drag['id'])
+        with self.assertRaisesRegex(DataError, '方向'):
+            self.store.check(calibration_folder(self.a), self.zero(self.a), self.settings, '安定', True, axis='Lift')
+
     def test_diagnostics_do_not_modify_affine_force_conversion_or_input(self):
         matrix = self.a.active.matrix.copy()
         series = self.zero(self.a)
         voltage = series.values.copy()
         digest = hashlib.sha256(series.path.read_bytes()).hexdigest()
-        ref = self.pin(self.a)
+        refs = {axis:self.pin(self.a, axis) for axis in ("Drag", "Lift")}
         expected = self.a.active.predict(voltage)
         for response in RESPONSES:
-            response_data(self.a, response, ref)
+            response_data(self.a, response, refs[RESPONSES[response][0]])
         calibration_alerts(self.a, self.store.limits)
         np.testing.assert_array_equal(self.a.active.matrix, matrix)
         np.testing.assert_array_equal(series.values, voltage)
@@ -245,6 +359,7 @@ class DiagnosticsTests(unittest.TestCase):
         matrix = self.a.active.matrix.copy()
         pane = DiagnosticPane.__new__(DiagnosticPane)
         pane.app = SimpleNamespace(settings=settings, calibrations={self.a.name:self.a}, mode_key="measurement")
+        pane.store = self.store
         pane.force_reference_monitor = FileMonitor()
         pane.force_reference_stable = set();pane.force_reference_context = None
         updates = []
@@ -275,7 +390,7 @@ class DiagnosticsTests(unittest.TestCase):
         file = self.root / "force" / "force.CSV"
         voltage_csv(file, np.tile(np.asarray(ref["mean"]) + [.2, 0], (100, 1)), fs=10)
         series = read_series(file, self.settings)
-        result = self.store.check(calibration_folder(self.a), series, self.settings, "安定", True)
+        result = self.store.check(calibration_folder(self.a), series, self.settings, "安定", True, axis="Drag")
         self.assertTrue(result["stable"])
         self.assertFalse(result["within_limit"])
         np.testing.assert_allclose(result["delta_mv"], [200, 0], atol=1e-9)
@@ -325,7 +440,7 @@ class DiagnosticsTests(unittest.TestCase):
         target = self.root / "output"
         export_diagnostics(target, {self.a.name: self.a, self.b.name: self.b}, self.store, self.settings)
         result = json.loads((target / "calibration_diagnostics.json").read_text())
-        self.assertEqual(result["calibrations"][self.a.name]["reference"]["id"], ref["id"])
+        self.assertEqual(result["calibrations"][self.a.name]["references"]["Drag"]["reference"]["id"], ref["id"])
         self.assertTrue(result["calibrations"][self.a.name]["responses"]["抗力の主応答"]["zero_aligned"])
         self.assertFalse(result["calibrations"][self.b.name]["responses"]["抗力の主応答"]["zero_aligned"])
         self.assertTrue((target / "calibration_diagnostics.csv").exists())
@@ -336,7 +451,7 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.store.path.read_text(), 'broken json')
 
     def test_single_plot_and_outside_legend_for_comparison_and_residual(self):
-        entries = [("normal", self.a, self.pin(self.a)), ("mirror", self.b, self.pin(self.b))]
+        entries = [("normal", self.a, self.pin(self.a, "Lift")), ("mirror", self.b, self.pin(self.b, "Lift"))]
         for residual in (False, True):
             fig = Figure(figsize=(10, 5));FigureCanvasAgg(fig)
             draw_response(fig, entries, "揚力→抗力の干渉", residual, True)
@@ -360,19 +475,22 @@ class DiagnosticsTests(unittest.TestCase):
 
     def test_live_pane_preserves_distinct_zeros_and_reports_unloaded_return_globally(self):
         a_ref = self.pin(self.a);self.pin(self.b)
+        self.pin(self.a, "Lift");self.pin(self.b, "Lift")
         pane = DiagnosticPane.__new__(DiagnosticPane)
         series = self.zero(self.a)
         pane.app = SimpleNamespace(settings=self.settings, calibrations={self.a.name: self.a, self.b.name: self.b},
             selected_path=lambda:series.path, series={series.path:series}, states={series.path:"安定"}, diagnostic_status=Variable(""))
         pane.store = self.store;pane.problem = ""
         pane.group = Variable(self.a.name);pane.normal = Variable(self.a.name);pane.mirror = Variable(self.b.name)
+        pane.reference_axis = Variable("Drag")
+        pane.reference_table = Tree();pane.reference_items = {};pane.registration_target = Variable("")
         pane.view = Variable("揚力→抗力の干渉");pane.compare = Variable(True);pane.residual = Variable(False);pane.quadratic = Variable(True)
         pane.group_combo = Widget();pane.normal_combo = Widget();pane.mirror_combo = Widget()
         pane.details = Widget();pane.alert_label = Widget();pane.banner = Variable("")
         pane.figure = Figure(figsize=(10, 5));pane.canvas = SimpleNamespace(draw_idle=lambda:None)
         pane.refresh()
         self.assertEqual(pane.current_snapshot["alerts"], [])
-        self.assertTrue(all(info["valid"] for info in pane.current_snapshot["references"].values()))
+        self.assertTrue(all(info["valid"] for group in pane.current_snapshot["references"].values() for info in group.values()))
         # Rebuilding an unchanged file list must not reset a local group choice or confirmation.
         pane.app.mode_key = "calibration"
         pane.unloaded = Variable(True)
@@ -387,7 +505,7 @@ class DiagnosticsTests(unittest.TestCase):
         pane.app.calibrations[self.a.name] = self.a
         file = self.root / "force" / "force.CSV"
         voltage_csv(file, np.tile(np.asarray(a_ref["mean"]) + [.2, 0], (100, 1)), fs=10)
-        self.store.check(calibration_folder(self.a), read_series(file, self.settings), self.settings, "安定", True)
+        self.store.check(calibration_folder(self.a), read_series(file, self.settings), self.settings, "安定", True, axis="Drag")
         pane.refresh()
         self.assertIn("基準状態への復帰", pane.banner.get())
         self.assertIn(pane.banner.get(), pane.app.diagnostic_status.get())

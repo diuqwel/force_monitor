@@ -66,8 +66,22 @@ def calibration_folder(calibration):
     return calibration.points[0].strain.path.resolve().parent.parent
 
 
-def reference_key(folder, settings):
-    return f"{Path(folder).resolve()}|{settings.drag_column},{settings.lift_column}"
+def canonical_axis(axis):
+    for name in ("Drag", "Lift"):
+        if str(axis).casefold() == name.casefold():
+            return name
+    raise DataError("基準電圧の方向をDragまたはLiftから選択してください")
+
+
+def source_axis(folder, path):
+    folder, path = Path(folder).resolve(), Path(path).resolve()
+    if path.parent.parent != folder:
+        raise DataError("基準電圧CSVは対象の校正フォルダのDragまたはLift直下から選択してください")
+    return canonical_axis(path.parent.name)
+
+
+def reference_key(folder, settings, axis="Drag"):
+    return f"{Path(folder).resolve()}|{settings.drag_column},{settings.lift_column}|{canonical_axis(axis)}"
 
 
 def require_calibration_channels(calibration, settings):
@@ -85,7 +99,7 @@ def require_current_series(series):
 
 
 class SessionStore:
-    """Keep independent, immutable zero records per calibration folder and channel pair."""
+    """Keep immutable references per calibration folder, loading direction and channel pair."""
     def __init__(self, path=None):
         self.path = Path(path) if path else None
         self.references = {}
@@ -94,17 +108,18 @@ class SessionStore:
         if self.path and self.path.exists():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8-sig"))
-                if data.get("schema_version") != 1:
+                version = data.get("schema_version")
+                if version not in (1, 2):
                     raise ValueError("unknown schema")
-                self.references = data["references"]
+                saved_references = data["references"]
                 self.checks = data.get("checks", [])
                 saved_limits = dict(data.get("limits", {}))
                 saved_limits.pop("zero_load_n", None)  # Previous UI incorrectly required a near-zero force CSV.
                 self.limits = Limits(**saved_limits)
                 self.limits.validate()
-                if not isinstance(self.references, dict) or not isinstance(self.checks, list):
+                if not isinstance(saved_references, dict) or not isinstance(self.checks, list):
                     raise ValueError("invalid references")
-                for history in self.references.values():
+                for history in saved_references.values():
                     if not isinstance(history, list):
                         raise ValueError("invalid history")
                     for record in history:
@@ -118,6 +133,13 @@ class SessionStore:
                             raise ValueError("invalid reference identity")
                         if not isinstance(record["columns"], list) or len(record["columns"]) != 2:
                             raise ValueError("invalid channel pair")
+                        axis = source_axis(record["folder"], record["source"])
+                        if version == 2 and record.get("axis") != axis:
+                            raise ValueError("reference direction does not match its source")
+                        # A legacy folder-wide reference belongs only to its source direction.
+                        record = dict(record, axis=axis)
+                        key = f"{Path(record['folder']).resolve()}|{record['columns'][0]},{record['columns'][1]}|{axis}"
+                        self.references.setdefault(key, []).append(record)
                 for check in self.checks:
                     delta = np.asarray(check["delta_mv"], dtype=float)
                     if delta.shape != (2,) or not np.isfinite(delta).all():
@@ -130,11 +152,11 @@ class SessionStore:
 
     def save(self):
         if self.path:
-            write_json(self.path, dict(schema_version=1, limits=asdict(self.limits),
+            write_json(self.path, dict(schema_version=2, limits=asdict(self.limits),
                                       references=self.references, checks=self.checks))
 
-    def active(self, folder, settings):
-        history = self.references.get(reference_key(folder, settings), [])
+    def active(self, folder, settings, axis="Drag"):
+        history = self.references.get(reference_key(folder, settings, axis), [])
         return history[-1] if history else None
 
     def register(self, calibration, series, settings, state, confirmed_unloaded=False):
@@ -144,6 +166,7 @@ class SessionStore:
         require_calibration_channels(calibration, settings)
         if not series.path.resolve().is_relative_to(folder):
             raise DataError("選択CSVは対象の校正フォルダに属していません")
+        axis = source_axis(folder, series.path)
         if state != "安定":
             raise DataError("基準電圧登録はCSVの書き込み完了後に行ってください")
         require_current_series(series)
@@ -158,13 +181,13 @@ class SessionStore:
         if not result["stable"]:
             raise DataError(result["reason"] + "。BALを確認するか、観察窓・閾値を見直してください")
         record = dict(id=uuid4().hex, created_at=datetime.now(timezone.utc).isoformat(),
-                      folder=str(folder), source=str(series.path.resolve()), sha256=series.sha256,
+                      folder=str(folder), axis=axis, source=str(series.path.resolve()), sha256=series.sha256,
                       columns=[settings.drag_column, settings.lift_column], mean=result["mean"],
                       force_scale_to_n=settings.force_scale_to_n,
                       stability=result, force_sources=force_sources,
                       raw_force_csv_mean_n=float(point.force.values[:point.force_count, 0].mean()) if point else None,
                       note="Stable wing-installed reference including gravity and residual BAL offset; voltage need not be zero; diagnostic subtraction only")
-        key = reference_key(folder, settings)
+        key = reference_key(folder, settings, axis)
         self.references.setdefault(key, []).append(record)
         try:
             self.save()
@@ -173,10 +196,16 @@ class SessionStore:
             raise
         return record
 
-    def check(self, folder, series, settings, state, confirmed_unloaded=False):
+    def check(self, folder, series, settings, state, confirmed_unloaded=False, *, axis=None):
         if not confirmed_unloaded:
             raise DataError("追加荷重なしの確認が必要です。本測定中の荷重を基準電圧ずれとは判定しません")
-        reference = self.active(folder, settings)
+        if series.path.resolve().is_relative_to(Path(folder).resolve()):
+            detected = source_axis(folder, series.path)
+            if axis is not None and canonical_axis(axis) != detected:
+                raise DataError("選択CSVと基準電圧の方向が一致しません")
+            axis = detected
+        axis = canonical_axis(axis)
+        reference = self.active(folder, settings, axis)
         valid, reason = reference_status(reference, settings)
         if not valid:
             raise DataError(reason)
@@ -187,7 +216,7 @@ class SessionStore:
         if not result["ready"]:
             raise DataError(result["reason"])
         delta = (np.asarray(result["mean"]) - reference["mean"]) * 1000
-        record = dict(reference_id=reference["id"], source=str(series.path.resolve()), sha256=series.sha256,
+        record = dict(reference_id=reference["id"], axis=axis, source=str(series.path.resolve()), sha256=series.sha256,
                       created_at=datetime.now(timezone.utc).isoformat(), delta_mv=delta.tolist(),
                       stable=result["stable"], within_limit=bool(np.all(abs(delta) <= self.limits.zero_return_mv)),
                       stability=result)
@@ -214,8 +243,41 @@ def reference_status(reference, settings):
     return True, "登録基準電圧を固定して使用"
 
 
+def reference_rows(calibrations, store, settings, normal, mirror, selected=""):
+    """Status rows for all four references; a direction never borrows the other one's zero."""
+    groups = [("順位置", normal), ("反転位置", mirror)]
+    if selected and selected not in (normal, mirror):
+        groups.append(("選択中", selected))
+    rows = []
+    for position, name in groups:
+        calibration = calibrations.get(name)
+        for axis in ("Drag", "Lift"):
+            reference = None
+            if calibration is not None:
+                try:
+                    reference = store.active(calibration_folder(calibration), settings, axis)
+                except DataError:
+                    pass
+            valid, reason = reference_status(reference, settings)
+            state = "registered" if valid else "warning" if reference else "missing"
+            status = "登録済み" if valid else "要確認" if reference else "未登録"
+            if calibration is None:
+                status, reason = "校正未読込", "対象の校正CSVを読み込んでください"
+            if reference and valid:
+                checks = [c for c in store.checks if c["reference_id"] == reference["id"]]
+                if checks and (not checks[-1]["stable"] or not checks[-1]["within_limit"]):
+                    state, status = "warning", "復帰要確認"
+                    reason = "最新の基準状態への復帰が設定閾値外です"
+            rows.append(dict(position=position, calibration=name, axis=axis, state=state,
+                             status=status, reason=reason, reference=reference, valid=valid,
+                             source=reference["source"] if reference else ""))
+    return rows
+
+
 def response_data(calibration, response, reference=None):
     axis, channel, label = RESPONSES[response]
+    if reference is not None and reference.get("axis") != axis:
+        raise DataError("応答図の加力方向と基準電圧のDrag/Liftが異なります")
     component = 0 if axis == "Drag" else 1
     points = sorted((p for p in calibration.points if p.axis == axis), key=lambda p: (p.applied[component], p.prefix))
     x = np.asarray([p.applied[component] for p in points])
@@ -304,14 +366,19 @@ def export_diagnostics(directory, calibrations, store, settings):
         if not calibration.points:
             continue
         require_calibration_channels(calibration, settings)
-        reference = store.active(calibration_folder(calibration), settings)
-        if reference:
-            reference_ids.add(reference["id"])
-        valid, reason = reference_status(reference, settings)
-        report[name] = dict(reference=reference, reference_valid=valid, reference_status=reason,
+        references = {}
+        for axis in ("Drag", "Lift"):
+            reference = store.active(calibration_folder(calibration), settings, axis)
+            if reference:
+                reference_ids.add(reference["id"])
+            valid, reason = reference_status(reference, settings)
+            references[axis] = dict(reference=reference, valid=valid, status=reason)
+        report[name] = dict(references=references,
                             force_gauge_reference_readings=calibration.force_references,
                             alerts=calibration_alerts(calibration, store.limits), responses={})
         for response in RESPONSES:
+            info = references[RESPONSES[response][0]]
+            reference, valid = info["reference"], info["valid"]
             data = response_data(calibration, response, reference if valid else None)
             report[name]["responses"][response] = data
             for i, prefix in enumerate(data["names"]):
