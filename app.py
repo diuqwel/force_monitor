@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 import tkinter as tk
@@ -68,6 +69,17 @@ FIELDS = [
     ("span_m", "スパン長 [m]"),
 ]
 METHODS = {"行列校正": "matrix", "1次元校正": "linear", "自動（閾値で1次元へ）": "auto"}
+
+
+def natural_sort_key(name):
+    return tuple((1, int(part)) if part.isdecimal() else (0, part.casefold())
+                 for part in re.split(r"(\d+)", name))
+
+
+def file_display_key(path):
+    # Compare the folder before the filename, including a stable tie-breaker.
+    return (tuple(natural_sort_key(part) for part in path.parent.parts),
+            str(path.parent), natural_sort_key(path.stem), path.name.casefold(), path.name)
 
 
 def analyze(root, mode, settings, stable, pending):
@@ -195,6 +207,7 @@ class App:
         self.generation = 0
         self.saved_keys = set()
         self.path_by_item = {}
+        self.folder_by_item = {}
         self.mode = tk.StringVar(value="校正測定")
         self.folder = tk.StringVar(value=str(initial_folder or ""))
         self.output = tk.StringVar(value=str(Path(initial_folder) / "python_force_results") if initial_folder else "")
@@ -278,7 +291,7 @@ class App:
         right = ttk.Frame(paned)
         paned.add(left, weight=1)
         paned.add(right, weight=5)
-        ttk.Label(left, text="電圧CSV（選択して表示）").pack(anchor="w")
+        ttk.Label(left, text="電圧CSV（フォルダ別・数字順）").pack(anchor="w")
         self.files = ttk.Treeview(left, columns=("n", "state"), selectmode="browse", height=12)
         self.files.heading("#0", text="CSV")
         self.files.heading("n", text="点数")
@@ -336,6 +349,7 @@ class App:
         self.states = {}
         self.files.delete(*self.files.get_children())
         self.path_by_item = {}
+        self.folder_by_item = {}
         self.dirty = True
         self.saved_keys.clear()
         self.status.set("入力を切り替えました。監視開始または再読込で更新します。")
@@ -420,34 +434,61 @@ class App:
             self.status.set(str(error))
 
     def accept(self, result):
-        previous = self.selected_path()
         self.series = result["series"]
         self.states = result["states"]
         if self.mode_key == "calibration":
             self.calibrations = result["calibrations"]
         self.refresh_models()
-        self.files.delete(*self.files.get_children())
-        self.path_by_item = {}
-        selected = None
-        for path, series in sorted(self.series.items()):
-            try:
-                label = str(path.relative_to(Path(self.folder.get()).resolve()))
-            except ValueError:
-                label = path.name
-            item = self.files.insert("", "end", text=label, values=(len(series.values), self.states[path]))
-            self.path_by_item[item] = path
-            if path == previous:
-                selected = item
-        if not selected and self.path_by_item:
-            selected = max(self.path_by_item, key=lambda item: self.series[self.path_by_item[item]].signature[1])
-        if selected:
-            self.files.selection_set(selected)
-            self.files.see(selected)
+        self.refresh_file_list()
         self.messages = result["errors"] + result["warnings"]
         self.draw()
         error_count = len(result["errors"])
         self.status.set(f"{'監視中' if self.running else '読込完了'} | 電圧CSV {len(self.series)}件 | エラー {error_count}件 | "
                         + (self.messages[0] if self.messages else "最新データを表示中"))
+
+    def refresh_file_list(self):
+        previous = self.selected_path()
+        selection = self.files.selection()
+        old_folders = getattr(self, "folder_by_item", {})
+        previous_folder = old_folders.get(selection[0]) if selection else None
+        opened = {folder: bool(self.files.item(item, "open"))
+                  for item, folder in old_folders.items()}
+        scroll = self.files.yview()[0]
+        self.files.delete(*self.files.get_children())
+        self.path_by_item = {}
+        self.folder_by_item = {}
+        folders = {}
+        selected = None
+        root = Path(self.folder.get()).resolve()
+        for path in sorted(self.series, key=file_display_key):
+            folder = path.parent
+            if folder not in folders:
+                try:
+                    relative = folder.relative_to(root)
+                    label = str(relative) if relative.parts else folder.name
+                except ValueError:
+                    label = str(folder)
+                parent = self.files.insert("", "end", text=label,
+                                           open=opened.get(folder, True), values=("", ""))
+                folders[folder] = parent
+                self.folder_by_item[parent] = folder
+            item = self.files.insert(folders[folder], "end", text=path.name,
+                                     values=(len(self.series[path].values), self.states[path]))
+            self.path_by_item[item] = path
+            if path == previous:
+                selected = item
+        if selected is None and previous_folder in folders:
+            selected = folders[previous_folder]
+        retained = selected is not None
+        if not selected and self.path_by_item:
+            selected = next(iter(self.path_by_item))
+        if selected:
+            self.files.selection_set(selected)
+            self.files.focus(selected)
+        if retained:
+            self.files.yview_moveto(scroll)
+        elif selected:
+            self.files.see(selected)
 
     def refresh_models(self):
         names = sorted(self.calibrations)
@@ -518,7 +559,8 @@ class App:
         return self.path_by_item.get(selection[0]) if selection else None
 
     def file_selected(self):
-        self.draw_signal()
+        if self.selected_path() is not None:
+            self.draw_signal()
 
     def active_fit(self, path):
         settings=getattr(self,"settings",Settings())
