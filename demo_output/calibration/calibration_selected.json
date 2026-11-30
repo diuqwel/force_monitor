@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-26T08:27:45.799981+00:00",
+  "name": "calib_force",
+  "method": "matrix",
+  "matrix": [
+    [
+      2.0001408988186617,
+      0.34993160675367274,
+      -0.1400587009040637
+    ],
+    [
+      -0.19984834790488779,
+      3.000397370489749,
+      0.26002772220324344
+    ]
+  ],
+  "force_location": "gauge",
+  "force_unit": "N",
+  "condition_number": 4.218501517528747,
+  "voltage_columns": [
+    6,
+    7
+  ],
+  "calibration_voltage_processing": "raw mean; no low-pass filtering applied to calibration fit",
+  "statistics": {
+    "Drag": {
+      "all": {
+        "n": 14,
+        "bias": 4.482169224067396e-16,
+        "rmse": 0.00019298633854465365,
+        "max_abs": 0.00036085288157028383,
+        "r2": 0.9999999337867002,
+        "nrmse_percent": 0.00643298575514715
+      },
+      "loaded": {
+        "n": 7,
+        "bias": -3.57967999227474e-05,
+        "rmse": 0.00020281549894047586,
+        "max_abs": 0.00036085288157028383,
+        "r2": 0.9999999588636788,
+        "nrmse_percent": 0.006760629925652775
+      },
+      "unloaded": {
+        "n": 7,
+        "bias": 3.579679992364383e-05,
+        "rmse": 0.00018262893286461807,
+        "max_abs": 0.00031619146559125344,
+        "r2": null,
+        "nrmse_percent": null
+      }
+    },
+    "Lift": {
+      "all": {
+        "n": 14,
+        "bias": 2.4312072072802633e-16,
+        "rmse": 0.00017484170871694861,
+        "max_abs": 0.00033039787834659995,
+        "r2": 0.9999999456568088,
+        "nrmse_percent": 0.005827731141314273
+      },
+      "loaded": {
+        "n": 7,
+        "bias": -8.742820926132184e-06,
+        "rmse": 0.00016782809854311276,
+        "max_abs": 0.0002952995991962748,
+        "r2": 0.9999999718357386,
+        "nrmse_percent": 0.005593957205317846
+      },
+      "unloaded": {
+        "n": 7,
+        "bias": 8.742820926618425e-06,
+        "rmse": 0.00018158462367041941,
+        "max_abs": 0.00033039787834659995,
+        "r2": null,
+        "nrmse_percent": null
+      }
+    }
+  },
+  "settings": {
+    "sample_rate_hz": 100.0,
+    "use_header_sample_rate": true,
+    "strain_header_rows": 28,
+    "force_header_rows": 6,
+    "drag_column": 6,
+    "lift_column": 7,
+    "force_column": 2,
+    "calibration_samples": 100,
+    "encoding": "auto",
+    "force_scale_to_n": 1.0,
+    "settle_seconds": 1.5,
+    "poll_seconds": 1.0,
+    "preview_growing": true,
+    "fft_window": "hann",
+    "remove_mean": true,
+    "fft_points": 0,
+    "fft_start_s": 0.0,
+    "fft_end_s": 0.0,
+    "max_frequency_hz": 0.0,
+    "model_method": "matrix",
+    "auto_threshold_percent": 5.0,
+    "measurement_location": "model",
+    "gauge_arm_mm": 154.0,
+    "model_arm_mm": 591.0,
+    "rho_kg_m3": 997.876,
+    "velocity_m_s": 0.049,
+    "chord_m": 0.05,
+    "span_m": 0.398,
+    "normal_filename_template": "force{cp}.CSV",
+    "mirror_filename_template": "force2{cp}.CSV",
+    "repeat_marker": "_CP",
+    "normal_calibration_group": "calib",
+    "mirror_calibration_group": "calib2",
+    "normal_calibration_file": "",
+    "mirror_calibration_file": "",
+    "phase_period_s": 4.0,
+    "phase_trigger_column": 12,
+    "phase_threshold_v": 2.8,
+    "phase_offset_deg": 90.0,
+    "phase_start_s": 0.0,
+    "phase_end_s": 0.0,
+    "mirror_drag_sign": 1,
+    "mirror_lift_sign": 1,
+    "lowpass_enabled": false,
+    "lowpass_cutoff_hz": 2.0,
+    "lowpass_order": 4
+  },
+  "warnings": [],
+  "validation": "in-sample fit, not independent validation",
+  "sources": [
+    {
+      "axis": "Drag",
+      "prefix": "0000",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0000.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0000F.csv",
+      "strain_sha256": "016fd49787f71b5338ec362ab97d9684bacdadcba3c06a4bc26eea084bff153e",
+      "force_sha256": "79fc3bd6b598a3507a94c61e074869c7f2792d8a7eeec1f539fff1dfc9212688",
+      "strain_samples": 99,
+      "force_samples": 99
+    },
+    {
+      "axis": "Drag",
+      "prefix": "0001",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0001.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0001F.csv",
+      "strain_sha256": "ffd7a7c679a32273d800972db5406f6d255bfb317df2a85cd4bf4a3a349683a3",
+      "force_sha256": "eb10ff12214551651084e288e4d5ec6e42009d822250ba13171d5d0438c515f0",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Drag",
+      "prefix": "0002",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0002.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0002F.csv",
+      "strain_sha256": "83b6f09c3fbe2b71388da51ec25c6190dbbe0f51ee5a60ca64bdafee90af4e18",
+      "force_sha256": "4718804506be81042d59b3c54d9f34fd27fbd561ab94c1f303ab26b38b9357bd",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Drag",
+      "prefix": "0003",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0003.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0003F.csv",
+      "strain_sha256": "63605ccae28c347b469108b608947285cfc71c0e38c57316b8e75446d3b30173",
+      "force_sha256": "13dad477a18d9c737b9f71ca3ca6b727925569e089deb1ee1262406868dfd049",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Drag",
+      "prefix": "0004",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0004.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0004F.csv",
+      "strain_sha256": "dbb7fa8064e8bbd78158178a7da00e035be47b61103722396ce37d5a49ec5d65",
+      "force_sha256": "fcedf7e3df85837cd054b61d6ea8de1c226211c491ce9612b6b4a5352635b6dc",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Drag",
+      "prefix": "0005",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0005.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0005F.csv",
+      "strain_sha256": "4b0feaa60842db1c6459fd0bf291cafafe6fd02369ab79bb778d38f386dfa50b",
+      "force_sha256": "c5a2c75d9f67eadb042d952cdce7501d5a35d9d077538b54ece3602b47ab4fec",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Drag",
+      "prefix": "0006",
+      "strain": "force_monitor/demo_data/calib_force/Drag/0006.CSV",
+      "force": "force_monitor/demo_data/calib_force/Drag/0006F.csv",
+      "strain_sha256": "d8755b898b2c190e396117583447a8f8a2ea68ea01cdb0b34d29d280002fef77",
+      "force_sha256": "e3c5bef1326b96c6ff1a51f2ba7011013eb87cd15fddac24ca04505d1691e97a",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0000",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0000.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0000F.csv",
+      "strain_sha256": "7d45bb1057ea23be650f5c1774d1bcd178a74b9226a2e11cb691f650ba637a75",
+      "force_sha256": "638ff0dcb0302464ed7f958e694ec49fb6dbbf29419c07363f4156686b13a41f",
+      "strain_samples": 99,
+      "force_samples": 99
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0001",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0001.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0001F.csv",
+      "strain_sha256": "1f51fad7878289cf0f71a7713456342e843a74c0556a7bdca43b2a69634992a9",
+      "force_sha256": "087d3a78b146989da233f5dae75846cdad48ec3fe09e543f0a6d3c84315f23f2",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0002",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0002.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0002F.csv",
+      "strain_sha256": "0c57faea12522049443ae20fcb7f1b66c78ff7c4e247c7b3706af94a3fd4bfe7",
+      "force_sha256": "252fc67c78d535b6f6522a7a69e8a7e6d4d73a92fa80d15f4f6f5d305a350795",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0003",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0003.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0003F.csv",
+      "strain_sha256": "750fcf97666c092a03118359462380d6b4bc22b041e8615f92e22bb7c78afd3b",
+      "force_sha256": "83890124a90c4debff9b8176ceb4b9eb92455f46469f5a36484c44303e3c45f7",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0004",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0004.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0004F.csv",
+      "strain_sha256": "218c06e959c7a452bf0f6c6fe7a13bf35c61fc27e0d0cd17409b94b0afeb6749",
+      "force_sha256": "a6db2d5f089ab3d62cb8ef80554e5543347f5870fdf95d3a2add62b65204ea6a",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0005",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0005.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0005F.csv",
+      "strain_sha256": "01183f85ddbe375f0b8941a2b9ad884c77156b889efe0eb220960161a62a00ab",
+      "force_sha256": "cb1cefd5e79fc33f83dab9ba24b050a9a20cc5baf46052c1197c94b79d3854fd",
+      "strain_samples": 100,
+      "force_samples": 100
+    },
+    {
+      "axis": "Lift",
+      "prefix": "0006",
+      "strain": "force_monitor/demo_data/calib_force/Lift/0006.CSV",
+      "force": "force_monitor/demo_data/calib_force/Lift/0006F.csv",
+      "strain_sha256": "f32f0cd8a390590eb79329f93f5f98cea89ce77411b645c2640ddfa43b470dc4",
+      "force_sha256": "ce33a0d48fafa44f9c506adc86112665d6066af79423f6d62679c96199bf355b",
+      "strain_samples": 100,
+      "force_samples": 100
+    }
+  ]
+}

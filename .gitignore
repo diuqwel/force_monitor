@@ -1,0 +1,51 @@
+# Python and local tools
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Personal settings, credentials, and packaged downloads
+last_settings.json
+*.view.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.zip
+*.bundle
+dist/
+build/
+
+# Measurement input and numeric output (any CSV filename/case)
+*.[cC][sS][vV]
+*.[cC][cC][rR]
+calib/
+calib2/
+calib_force/
+calib_force2/
+force/
+force2/
+actual_data/
+python_force_results/
+outputs/
+shared_graphs/
+
+# Demo input can be reproduced with: python app.py --demo
+/demo_data/
+
+# Keep documentation figures, exclude exported values and machine-specific metadata.
+/demo_output/**
+!/demo_output/*.png
+/graph_examples/**
+!/graph_examples/**/
+!/graph_examples/**/*.png
