@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from core import DataError, series_settings, write_csv, write_json
+from core import DataError, force_reference_warnings, series_settings, write_csv, write_json
 
 
 RESPONSES = {
@@ -59,6 +59,9 @@ def voltage_stability(series, settings, limits):
 
 def calibration_folder(calibration):
     if not calibration.points:
+        for reference in calibration.force_references.values():
+            if reference.get("folder"):
+                return Path(reference["folder"])
         raise DataError("この校正には安定した校正点がありません")
     return calibration.points[0].strain.path.resolve().parent.parent
 
@@ -208,13 +211,6 @@ def reference_status(reference, settings):
         return False, "登録した基準電圧CSVが見つかりません。新しい測定組として再登録してください"
     if digest != reference["sha256"]:
         return False, "基準電圧CSVが登録後に更新されています。BALと測定組を確認して再登録してください"
-    for source in reference.get("force_sources", {}).values():
-        try:
-            digest = hashlib.sha256(Path(source["path"]).read_bytes()).hexdigest()
-        except OSError:
-            return False, "基準の力CSVが見つかりません。測定組を確認してください"
-        if digest != source["sha256"]:
-            return False, "基準の力CSVが登録後に更新されています。測定組を確認して再登録してください"
     return True, "登録基準電圧を固定して使用"
 
 
@@ -264,7 +260,7 @@ def curve_values(fit, x):
 
 
 def calibration_alerts(calibration, limits):
-    alerts = []
+    alerts = force_reference_warnings(calibration.force_references)
     zero_points = [p for p in calibration.points if p.prefix == "0000"]
     if len(zero_points) > 1:
         spread_mv = np.ptp(np.asarray([p.voltage for p in zero_points]), axis=0) * 1000
@@ -313,7 +309,7 @@ def export_diagnostics(directory, calibrations, store, settings):
             reference_ids.add(reference["id"])
         valid, reason = reference_status(reference, settings)
         report[name] = dict(reference=reference, reference_valid=valid, reference_status=reason,
-                            force_references={p.axis: p.force.logger_metadata.get("calibration_force_reference") for p in calibration.points if p.prefix == "0000"},
+                            force_gauge_reference_readings=calibration.force_references,
                             alerts=calibration_alerts(calibration, store.limits), responses={})
         for response in RESPONSES:
             data = response_data(calibration, response, reference if valid else None)
@@ -328,6 +324,6 @@ def export_diagnostics(directory, calibrations, store, settings):
     write_json(directory / "calibration_diagnostics.json",
                dict(note="Voltage reference subtraction is diagnostic only. Calibration force basis is recorded separately. Thresholds are user-defined, not device specifications.",
                     limits=asdict(store.limits), voltage_columns=[settings.drag_column, settings.lift_column],
-                    force_basis="relative_0000" if settings.calibration_force_relative else "csv_value",
+                    force_basis="csv_value", reference_force_subtracted=False,
                     force_scale_to_n=settings.force_scale_to_n, calibration_samples=settings.calibration_samples,
                     calibrations=report, zero_checks=[check for check in store.checks if check["reference_id"] in reference_ids]))

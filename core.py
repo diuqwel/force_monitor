@@ -14,7 +14,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +36,8 @@ class Settings:
     calibration_samples: int = 100
     encoding: str = "auto"
     force_scale_to_n: float = 1.0
-    calibration_force_relative: bool = False
+    # Accept the old setting on load, but never subtract 0000F from force-gauge values.
+    calibration_force_relative: InitVar[bool] = False
     settle_seconds: float = 1.5
     poll_seconds: float = 1.0
     preview_growing: bool = True
@@ -100,8 +101,6 @@ class Settings:
             raise DataError("FFT点数は0（全点）または4以上にしてください")
         if self.force_scale_to_n <= 0:
             raise DataError("力CSVのNへの換算倍率は正の値にしてください")
-        if not isinstance(self.calibration_force_relative, bool):
-            raise DataError("力CSVの基準差引き設定は真偽値にしてください")
         if self.fft_window not in ("hann", "rectangular"):
             raise DataError("窓関数はhannまたはrectangularです")
         if self.model_method not in ("matrix", "linear", "auto"):
@@ -424,25 +423,57 @@ def pair_paths(folder):
     return {key: (strain[key], force[key]) for key in sorted(strain.keys() & force.keys())}, warnings
 
 
-def collect_points(folder, settings, stable=None):
+def force_reference_paths(folder):
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    return [p.resolve() for child in folder.iterdir() if child.is_dir() and child.name.casefold() in ("drag", "lift")
+            for p in child.iterdir() if p.is_file() and p.suffix.casefold() == ".csv" and p.stem.casefold() == "0000f"]
+
+
+def force_reference_warnings(references):
+    return [info["message"] for info in references.values() if info["status"] != "ready"]
+
+
+def read_force_references(folder, settings, stable=None):
+    """Read each force gauge's 0000F for display/provenance; never use it as a subtraction."""
+    folder = Path(folder).resolve()
+    children = {p.name.casefold(): p for p in folder.iterdir() if p.is_dir()} if folder.is_dir() else {}
+    references = {}
+    for axis in ("Drag", "Lift"):
+        child = children.get(axis.casefold(), folder / axis)
+        paths = [p for p in child.iterdir() if p.is_file() and p.suffix.casefold() == ".csv"
+                 and p.stem.casefold() == "0000f"] if child.is_dir() else []
+        info = dict(folder=str(folder), path=str(child / "0000F.csv"), status="missing",
+                    message=f"{folder.name}/{axis}/0000F.csvがありません（フォースゲージ基準記録）",
+                    used_for_subtraction=False)
+        if len(paths) > 1:
+            info.update(status="invalid", message=f"{folder.name}/{axis}: 0000F.csvが重複しています")
+        elif paths:
+            path = paths[0].resolve();info["path"] = str(path)
+            if stable is not None and path not in stable:
+                info.update(status="pending", message=f"{folder.name}/{axis}/0000F.csvの書込完了待ち")
+            else:
+                try:
+                    series = read_series(path, settings, force=True)
+                    values = series.values[:settings.calibration_samples, 0]
+                    info.update(status="ready", message="読込済み（校正値からは差し引きません）",
+                                mean_n=float(values.mean()), std_n=float(values.std(ddof=1)) if len(values)>1 else None,
+                                samples=len(values), sha256=series.sha256)
+                except (OSError, ValueError) as error:
+                    info.update(status="invalid", message=f"{folder.name}/{axis}/0000F.csvを読めません: {error}")
+        references[axis] = info
+    return references
+
+
+def collect_points(folder, settings, stable=None, force_references=None):
     points, warnings = [], []
+    references = read_force_references(folder, settings, stable) if force_references is None else force_references
+    warnings.extend(force_reference_warnings(references))
     children = {p.name.lower(): p for p in Path(folder).iterdir() if p.is_dir()}
     for axis in ("Drag", "Lift"):
         pairs, messages = pair_paths(children.get(axis.lower(), Path(folder) / axis))
         warnings += messages
-        reference_force, reference_info = 0.0, None
-        if settings.calibration_force_relative and pairs:
-            baseline = pairs.get("0000")
-            if baseline is None:
-                warnings.append(f"{axis}: 自重を含む力CSVの基準0000/0000Fペア待ち")
-                continue
-            if stable is not None and not all(p.resolve() in stable for p in baseline):
-                warnings.append(f"{axis}: 基準0000/0000Fの書込完了待ち")
-                continue
-            baseline_series = read_series(baseline[1], settings, force=True)
-            reference_force = float(baseline_series.values[:settings.calibration_samples, 0].mean())
-            reference_info = dict(path=str(baseline[1].resolve()), sha256=baseline_series.sha256,
-                                  mean_n=reference_force, samples=min(settings.calibration_samples, len(baseline_series.values)))
         for prefix, (strain_path, force_path) in pairs.items():
             if stable is not None and not all(p.resolve() in stable for p in (strain_path, force_path)):
                 warnings.append(f"{axis}/{prefix}: 書込完了待ち")
@@ -450,10 +481,10 @@ def collect_points(folder, settings, stable=None):
             strain = read_series(strain_path, settings)
             force = read_series(force_path, settings, force=True)
             v, f = strain.values[:settings.calibration_samples], force.values[:settings.calibration_samples, 0]
-            force.logger_metadata["calibration_force_basis"] = "relative_0000" if settings.calibration_force_relative else "csv_value"
-            force.logger_metadata["calibration_force_reference"] = reference_info
+            force.logger_metadata["calibration_force_basis"] = "csv_value"
+            force.logger_metadata["force_gauge_baseline"] = references.get(axis)
             applied = np.zeros(2)
-            applied[0 if axis == "Drag" else 1] = f.mean() - reference_force
+            applied[0 if axis == "Drag" else 1] = f.mean()
             points.append(Point(axis, prefix, strain, force, v.mean(axis=0), applied,
                                 v.std(axis=0, ddof=1) if len(v) > 1 else np.full(2, np.nan),
                                 float(f.std(ddof=1)) if len(f) > 1 else float("nan"), len(v), len(f)))
@@ -539,20 +570,18 @@ class Calibration:
     fits: dict[str, Fit]
     selected: str | None
     messages: list[str]
+    force_references: dict = field(default_factory=dict)
 
     @property
     def active(self):
         return self.fits.get(self.selected)
 
 
-def build_calibration(name, points, settings, warnings=()):
+def build_calibration(name, points, settings, warnings=(), force_references=None):
     fits, messages = {}, list(warnings)
-    if settings.calibration_force_relative:
-        ready = all(len({float(p.applied[c]) for p in points if p.axis == axis}) >= 2
-                    for c, axis in enumerate(("Drag", "Lift")))
-        if not ready:
-            messages.append("基準差引き校正はDrag/Liftそれぞれの0000と加力点が揃うまで待機します")
-            return Calibration(name, points, {}, None, messages)
+    if force_references is None:
+        force_references = {p.axis: p.force.logger_metadata["force_gauge_baseline"] for p in points
+                            if p.force.logger_metadata.get("force_gauge_baseline") is not None}
     for method in ("matrix", "linear"):
         try:
             fits[method] = fit_points(points, method)
@@ -580,7 +609,7 @@ def build_calibration(name, points, settings, warnings=()):
         selected = None
     if selected == "linear":
         messages.append("1次元校正は他成分の電圧を使いません。非加力成分の誤差も確認してください")
-    return Calibration(name, points, fits, selected, messages)
+    return Calibration(name, points, fits, selected, messages, force_references)
 
 
 def load_fit(path):
@@ -700,11 +729,12 @@ def calibration_metadata(calibration, fit, settings):
                 voltage_columns=[settings.drag_column,settings.lift_column],
                 calibration_voltage_processing="raw mean; no low-pass filtering applied to calibration fit",
                 calibration_force_basis=fit.force_basis,
+                force_gauge_reference_readings=calibration.force_references,
                 statistics=fit.stats, settings=asdict(settings), warnings=calibration.messages,
                 validation="in-sample fit, not independent validation", sources=[
                     dict(axis=p.axis, prefix=p.prefix, strain=str(p.strain.path), force=str(p.force.path),
                          strain_sha256=p.strain.sha256, force_sha256=p.force.sha256,
-                         force_reference=p.force.logger_metadata.get("calibration_force_reference"),
+                         force_gauge_reference=p.force.logger_metadata.get("force_gauge_baseline"),
                          strain_samples=p.strain_count, force_samples=p.force_count) for p in calibration.points])
 
 
@@ -726,12 +756,12 @@ def export_calibration(calibration, directory, settings):
             rows.append([p.axis, p.prefix, method, p.strain_count, p.force_count, *p.voltage, *p.voltage_std,
                          p.force_std, *p.applied, *predicted, *(predicted - p.applied), str(p.strain.path), str(p.force.path),
                          float(p.force.values[:p.force_count, 0].mean()),
-                         (p.force.logger_metadata.get("calibration_force_reference") or {}).get("mean_n", 0.0),
+                         (p.force.logger_metadata.get("force_gauge_baseline") or {}).get("mean_n", ""),
                          p.force.logger_metadata.get("calibration_force_basis", "csv_value")])
     write_csv(directory / "calibration_points.csv",
               ["Axis", "Prefix", "Method", "Strain_Count", "Force_Count", "Mean_VD_V", "Mean_VL_V",
                "Std_VD_V", "Std_VL_V", "Std_Force_N", "Applied_Drag_N", "Applied_Lift_N", "Predicted_Drag_N", "Predicted_Lift_N",
-               "Residual_Drag_N", "Residual_Lift_N", "Strain_File", "Force_File", "Raw_Force_CSV_Mean_N", "Reference_Force_N", "Force_Basis"], rows)
+               "Residual_Drag_N", "Residual_Lift_N", "Strain_File", "Force_File", "Raw_Force_CSV_Mean_N", "Force_Gauge_Reference_Reading_N", "Force_Basis"], rows)
     write_csv(directory / "calibration_metrics.csv", ["Method", "Component", "Scope", "Count", "Bias_N", "RMSE_N", "MaxAbs_N", "R2", "NRMSE_percent"],
               ([method, axis, scope, stat["n"], stat["bias"], stat["rmse"], stat["max_abs"], stat["r2"], stat["nrmse_percent"]]
                for method, fit in calibration.fits.items() for axis, scopes in fit.stats.items() for scope, stat in scopes.items()))
@@ -741,9 +771,9 @@ def export_series(series, fit, directory, settings, gauge=False, calibration_sou
     directory = Path(directory)
     if fit and fit.voltage_columns and tuple(fit.voltage_columns)!=(settings.drag_column,settings.lift_column):
         raise DataError("校正式の入力CHと現在の列設定が異なります。新しいCHで校正を再計算してください")
-    expected_basis = "relative_0000" if settings.calibration_force_relative else "csv_value"
+    expected_basis = "csv_value"
     if fit and fit.force_basis is not None and fit.force_basis != expected_basis:
-        raise DataError("校正式の力の基準と現在の設定が異なります。対応する設定・校正式を使用してください")
+        raise DataError("校正式の力の基準が異なります。力CSVをそのまま使う校正式を再計算してください")
     configured_settings = settings
     settings = series_settings(series, settings)
     force = fit.predict(series.values) if fit else None

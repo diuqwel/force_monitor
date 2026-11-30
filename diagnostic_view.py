@@ -1,5 +1,5 @@
 """A single-plot live view of cross-talk, fixed BAL references and zero returns."""
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -8,7 +8,7 @@ import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
-from core import DataError, resolve_calibration_group
+from core import DataError, FileMonitor, force_reference_paths, read_force_references, resolve_calibration_group
 from diagnostics import (Limits, RESPONSES, SessionStore, calibration_alerts, calibration_folder,
                          comparison_alerts, curve_values, export_diagnostics, reference_status,
                          require_calibration_channels, response_data, voltage_stability)
@@ -70,6 +70,9 @@ class DiagnosticPane:
     def __init__(self, notebook, app):
         self.app = app
         self.problem = ""
+        self.force_reference_monitor = FileMonitor()
+        self.force_reference_stable = set()
+        self.force_reference_context = None
         try:
             self.store = SessionStore(Path(__file__).resolve().parent / "calibration_sessions.json")
         except (OSError, DataError) as error:
@@ -85,7 +88,6 @@ class DiagnosticPane:
         self.residual = tk.BooleanVar(value=False)
         self.quadratic = tk.BooleanVar(value=False)
         self.unloaded = tk.BooleanVar(value=False)
-        self.force_relative = tk.BooleanVar(value=app.settings.calibration_force_relative)
         self.banner = tk.StringVar(value="校正CSVを読み込んでください")
         self.current_snapshot = {}
         row = ttk.Frame(self.frame, padding=4);row.pack(fill="x")
@@ -103,9 +105,6 @@ class DiagnosticPane:
         ttk.Button(row, text="基準電圧を登録", command=self.register).pack(side="left", padx=3)
         ttk.Button(row, text="基準状態への復帰を確認", command=self.check_zero).pack(side="left", padx=3)
         ttk.Button(row, text="判定閾値", command=self.configure_limits).pack(side="left", padx=3)
-        basis_row = ttk.Frame(self.frame, padding=(4, 1));basis_row.pack(fill="x")
-        ttk.Checkbutton(basis_row, text="力CSVに自重分を含む（各方向の0000Fからの増分で校正）",
-                        variable=self.force_relative, command=self.force_basis_changed).pack(side="left")
         ttk.Label(self.frame, text="翼の自重とBALの残りを含む安定電圧を、校正組ごとの基準に固定します。0 Vでなくても登録できます。",
                   padding=(5, 1), wraplength=900).pack(anchor="w")
         self.alert_label = ttk.Label(self.frame, textvariable=self.banner, wraplength=900, padding=5)
@@ -125,19 +124,29 @@ class DiagnosticPane:
         toolbar = NavigationToolbar2Tk(self.canvas, self.frame, pack_toolbar=False)
         toolbar.update();toolbar.pack(fill="x")
 
-    def force_basis_changed(self):
-        if self.app.mode_key != "calibration":
-            self.force_relative.set(self.app.settings.calibration_force_relative)
-            messagebox.showinfo("校正の力基準", "力の基準は校正測定モードで設定し、校正を再計算してから本測定を行ってください")
-            return
-        try:
-            candidate = replace(self.app.settings, calibration_force_relative=self.force_relative.get())
-            self.app.apply_settings(candidate)
-            self.app.save_settings()
+    def poll_force_references(self):
+        folders = {}
+        for name, calibration in self.app.calibrations.items():
+            try:
+                folders[name] = calibration_folder(calibration)
+            except DataError:
+                continue
+        settings = self.app.settings
+        context = (tuple(sorted((name, str(folder)) for name, folder in folders.items())),
+                   settings.force_column, settings.force_header_rows, settings.calibration_samples,
+                   settings.force_scale_to_n, settings.encoding)
+        new_context = context != self.force_reference_context
+        if new_context:
+            self.force_reference_monitor = FileMonitor()
+            self.force_reference_stable = set()
+            self.force_reference_context = context
+        paths = set(path for folder in folders.values() for path in force_reference_paths(folder))
+        changed, stable, _, deleted = self.force_reference_monitor.poll(paths, settings.settle_seconds)
+        if new_context or changed or deleted or stable != self.force_reference_stable:
+            for name, folder in folders.items():
+                self.app.calibrations[name].force_references = read_force_references(folder, settings, stable)
+            self.force_reference_stable = stable
             self.refresh()
-        except (ValueError, OSError) as error:
-            self.force_relative.set(self.app.settings.calibration_force_relative)
-            messagebox.showerror("校正の力基準", str(error))
 
     def combo(self, row, title, variable, values=(), width=16):
         ttk.Label(row, text=title).pack(side="left")
@@ -261,8 +270,6 @@ class DiagnosticPane:
         return entries
 
     def refresh(self):
-        if hasattr(self, "force_relative"):
-            self.force_relative.set(self.app.settings.calibration_force_relative)
         names = sorted(self.app.calibrations)
         for combo in (self.group_combo, self.normal_combo, self.mirror_combo):
             combo.configure(values=names)
@@ -277,7 +284,16 @@ class DiagnosticPane:
         incomplete = []
         for name in dict.fromkeys((self.group.get(), self.normal.get(), self.mirror.get())):
             cal = self.app.calibrations.get(name)
-            if not cal or not cal.points:
+            if not cal:
+                continue
+            alerts.extend(calibration_alerts(cal, self.store.limits))
+            for axis, info in cal.force_references.items():
+                if info["status"] == "ready":
+                    lines.append(f"[{name}/{axis}] 0000F={info['mean_n']:.6g} N / {info['samples']}点（加力値からは差し引きません）")
+                else:
+                    lines.append(info["message"])
+            if not cal.points:
+                incomplete.append(name)
                 continue
             if cal.active is None:
                 incomplete.append(name)
@@ -298,10 +314,6 @@ class DiagnosticPane:
                 checks = [c for c in self.store.checks if c["reference_id"] == ref["id"]]
                 if checks and (not checks[-1]["stable"] or not checks[-1]["within_limit"]):
                     alerts.append(f"{name}：最新の基準状態への復帰が閾値外（差{np.round(checks[-1]['delta_mv'], 3)} mV）")
-            alerts.extend(calibration_alerts(cal, self.store.limits))
-            if not self.app.settings.calibration_force_relative:
-                if any(p.prefix == "0000" and abs(p.force.values[:p.force_count, 0].mean()) > self.store.limits.force_residual_n for p in cal.points):
-                    alerts.append(f"{name}：0000Fの力が非ゼロです。自重分を含む場合は『力CSVに自重分を含む』を有効にしてください")
             lines.append(f"[{name}] {note}" + (f" / VD0={ref['mean'][0]:.6g} V, VL0={ref['mean'][1]:.6g} V / {ref['source']}" if ref else f" / {calibration_folder(cal)}"))
             if self.view.get() in RESPONSES:
                 data = response_data(cal, self.view.get(), ref if valid else None)
@@ -335,7 +347,7 @@ class DiagnosticPane:
         lines.extend("要確認：" + alert for alert in alerts)
         if self.problem:
             lines.append(self.problem)
-        prefix = "力基準：" + ("各0000Fからの増分" if self.app.settings.calibration_force_relative else "CSV値そのまま") + " / "
+        prefix = "力：フォースゲージ値をそのまま使用 / "
         if missing_zeros:
             prefix += "基準電圧未登録：" + "・".join(missing_zeros) + " / "
         if incomplete:
@@ -347,7 +359,8 @@ class DiagnosticPane:
         self.details.configure(state="normal");self.details.delete("1.0", "end")
         self.details.insert("end", "\n".join(lines));self.details.configure(state="disabled")
         self.current_snapshot = dict(view=self.view.get(), compare=self.compare.get(), references=reference_info,
-            force_basis="relative_0000" if self.app.settings.calibration_force_relative else "csv_value",
+            force_basis="csv_value", reference_force_subtracted=False,
+            force_gauge_reference_readings={name: cal.force_references for name, cal in self.app.calibrations.items()},
             limits=asdict(self.store.limits), alerts=alerts, selected_stability=selected_stability,
             note="Fixed wing-installed voltage reference; voltage subtraction is diagnostic only; calibration force basis is recorded separately")
         if self.view.get() in RESPONSES:

@@ -21,7 +21,7 @@ from core import (Calibration, DataError, FileMonitor, Settings, build_calibrati
                   calibration_groups, candidate_files, classify_measurement, collect_points, export_calibration,
                   export_measurement_pairs, group_measurements,
                   export_series, fingerprint, input_label, load_fit, read_series, resolve_calibration_group,
-                  series_settings, swap_calibration_sources, write_json)
+                  read_force_references, series_settings, swap_calibration_sources, write_json)
 from plots import comparison_figure, linear_figure, reference_figure, signal_figure, surface_figure
 from phase import build_pair, export_direction, export_pair
 from viewer import SignalViewer, analysis_figures, correction_figures
@@ -87,15 +87,17 @@ def analyze(root, mode, settings, stable, pending):
     result = dict(calibrations={}, series={}, states={}, errors=[], warnings=[])
     if mode == "calibration":
         for name, folder in calibration_groups(root).items():
+            references = {}
             try:
-                points, warnings = collect_points(folder, settings, stable)
-                cal = build_calibration(name, points, settings, warnings)
+                references = read_force_references(folder, settings, stable)
+                points, warnings = collect_points(folder, settings, stable, force_references=references)
+                cal = build_calibration(name, points, settings, warnings, force_references=references)
                 result["calibrations"][name] = cal
                 result["warnings"] += [name + ": " + x for x in cal.messages]
             except (OSError, ValueError) as error:
                 # A malformed pair blocks this group's fit, rather than silently removing a point.
                 result["errors"].append(f"{name}: {error}")
-                result["calibrations"][name] = Calibration(name, [], {}, None, [str(error)])
+                result["calibrations"][name] = Calibration(name, [], {}, None, [str(error)], references)
     paths = candidate_files(root, mode, settings=settings)
     if mode == "measurement":
         for repeat, pair in group_measurements(paths, settings).items():
@@ -384,7 +386,7 @@ class App:
         self.generation += 1
         # Rebuild the displayed fits immediately; do not use a stale active model.
         self.calibrations = {name: build_calibration(name, cal.points, self.settings,
-                              [m for m in cal.messages if "待ち" in m]) for name, cal in self.calibrations.items()}
+                              [m for m in cal.messages if "待ち" in m], force_references=cal.force_references) for name, cal in self.calibrations.items()}
         self.refresh_models()
         self.draw()
         self.dirty = True
@@ -409,6 +411,8 @@ class App:
                     self.saved_keys.clear()
             if self.running or self.dirty or time.monotonic() < self.refresh_until:
                 self.scan()
+            if (self.running or time.monotonic() < self.refresh_until) and hasattr(self, "diagnostic_pane"):
+                self.diagnostic_pane.poll_force_references()
             if self.auto_save.get() and self.running and self.future is None and self.save_future is None:
                 self.save(True, automatic=True)
         except Exception as error:
@@ -578,9 +582,9 @@ class App:
             if columns and tuple(columns)!=(settings.drag_column,settings.lift_column):
                 return None,"校正式の入力CHが現在の設定と異なります"
             basis = getattr(fit, "force_basis", None)
-            expected = "relative_0000" if settings.calibration_force_relative else "csv_value"
+            expected = "csv_value"
             if basis is not None and basis != expected:
-                return None,"校正式の力の基準が現在の設定と異なります"
+                return None,"校正式の力の基準が異なります。力CSVをそのまま使って再計算してください"
             return fit,name
         if self.mode_key == "calibration":
             for name, cal in self.calibrations.items():
@@ -774,7 +778,7 @@ class App:
 
     def apply_settings(self, candidate):
         candidate.validate()
-        fields=("drag_column","lift_column","strain_header_rows","force_header_rows","force_column","calibration_samples","force_scale_to_n","calibration_force_relative")
+        fields=("drag_column","lift_column","strain_header_rows","force_header_rows","force_column","calibration_samples","force_scale_to_n")
         changed=any(getattr(self.settings,k)!=getattr(candidate,k) for k in fields)
         self.settings=candidate
         if changed:
@@ -789,7 +793,7 @@ class App:
                     break
             self.refresh_models()
         else:
-            self.calibrations={name:build_calibration(name,cal.points,candidate) for name,cal in self.calibrations.items()}
+            self.calibrations={name:build_calibration(name,cal.points,candidate,force_references=cal.force_references) for name,cal in self.calibrations.items()}
         self.restore_assignments()
         self.method.set(next(label for label,value in METHODS.items() if value==candidate.model_method))
         self.reset()

@@ -1,5 +1,5 @@
 """BAL sessions, offset-independent cross-talk checks, and read-only scientific processing."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
@@ -11,7 +11,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-from core import DataError, Settings, build_calibration, collect_points, read_series, export_calibration, export_series, load_fit
+from core import (Calibration, DataError, FileMonitor, Settings, build_calibration, collect_points, read_series,
+                  export_calibration, export_series, load_fit, read_force_references)
 from demo import voltage_csv, force_csv
 from diagnostics import (Limits, RESPONSES, SessionStore, calibration_alerts, calibration_folder,
                          comparison_alerts, export_diagnostics, reference_status, response_data, voltage_stability)
@@ -119,13 +120,13 @@ class DiagnosticsTests(unittest.TestCase):
             self.store.register(self.a, self.zero(self.b), self.settings, "安定", True)
         self.assertEqual(self.store.references, {})
 
-    def add_gravity_to_force_csvs(self, calibration):
+    def offset_force_gauge_readings(self, calibration):
         for point in calibration.points:
-            gravity = 3.0 if point.axis == "Drag" else 5.0
-            force_csv(point.force.path, point.force.values[:, 0] + gravity)
+            offset = 3.0 if point.axis == "Drag" else 5.0
+            force_csv(point.force.path, point.force.values[:, 0] + offset)
 
-    def test_nonzero_voltage_and_nonzero_gravity_force_are_valid_reference(self):
-        self.add_gravity_to_force_csvs(self.a)
+    def test_nonzero_voltage_is_preserved_and_force_gauge_reading_is_only_recorded(self):
+        self.offset_force_gauge_readings(self.a)
         points, messages = collect_points(calibration_folder(self.a), self.settings)
         absolute = build_calibration(self.a.name, points, self.settings, messages)
         reference = self.store.register(absolute, self.zero(absolute), self.settings, "安定", True)
@@ -134,61 +135,63 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(reference["force_sources"]["Lift"]["mean_n"], 5.)
         self.assertTrue(reference_status(reference, self.settings)[0])
 
-    def test_relative_force_calibration_removes_each_axis_gravity_once(self):
-        self.add_gravity_to_force_csvs(self.a)
+    def test_old_relative_setting_cannot_subtract_force_reference(self):
+        self.offset_force_gauge_readings(self.a)
         settings = replace(self.settings, calibration_force_relative=True)
         points, warnings = collect_points(calibration_folder(self.a), settings)
         calibration = build_calibration(self.a.name, points, settings, warnings)
         self.assertIsNotNone(calibration.active)
-        self.assertEqual(calibration.active.force_basis, "relative_0000")
+        self.assertEqual(calibration.active.force_basis, "csv_value")
+        self.assertNotIn("calibration_force_relative", asdict(settings))
         for point in points:
             c = 0 if point.axis == "Drag" else 1
-            additional = int(point.prefix) / 100
-            self.assertAlmostEqual(point.applied[c], additional)
-            gravity = 3.0 if c == 0 else 5.0
-            self.assertAlmostEqual(point.force.values[:, 0].mean(), gravity + additional)
-        force = np.array([.3, .7])
-        voltage = np.array([4., -3.]) + np.array([[2., .3], [-.2, 3.]]) @ force
-        np.testing.assert_allclose(calibration.active.predict(voltage), force, atol=1e-12)
-        np.testing.assert_allclose(calibration.active.predict([4., -3.]), [0, 0], atol=1e-12)
+            self.assertAlmostEqual(point.applied[c], point.force.values[:, 0].mean())
+        original_points, _ = collect_points(calibration_folder(self.a), self.settings)
+        original = build_calibration(self.a.name, original_points, self.settings)
+        np.testing.assert_array_equal(calibration.active.matrix, original.active.matrix)
 
-    def test_absolute_force_mode_preserves_legacy_targets(self):
-        self.add_gravity_to_force_csvs(self.a)
+    def test_force_gauge_values_are_used_directly(self):
+        self.offset_force_gauge_readings(self.a)
         points, _ = collect_points(calibration_folder(self.a), self.settings)
         self.assertEqual(next(p.applied[0] for p in points if p.axis == "Drag" and p.prefix == "0000"), 3.)
         self.assertEqual(next(p.applied[1] for p in points if p.axis == "Lift" and p.prefix == "0000"), 5.)
 
-    def test_relative_calibration_waits_for_missing_or_pending_baseline(self):
-        settings = replace(self.settings, calibration_force_relative=True)
+    def test_missing_or_pending_reference_warns_without_discarding_other_pairs(self):
+        settings = self.settings
         root = calibration_folder(self.a)
         (root / "Lift" / "0000F.csv").unlink()
         points, messages = collect_points(root, settings)
         self.assertTrue(any("基準" in message for message in messages))
-        self.assertFalse(any(p.axis == "Lift" for p in points))
-        self.assertIsNone(build_calibration(self.a.name, points, settings, messages).active)
+        self.assertTrue(any(p.axis == "Lift" for p in points))
+        self.assertIsNotNone(build_calibration(self.a.name, points, settings, messages).active)
         stable = {p for p in root.rglob('*') if p.is_file() and '0000' not in p.name}
         points, messages = collect_points(root, settings, stable=stable)
-        self.assertEqual(points, [])
+        self.assertTrue(points)
+        self.assertTrue(all(p.prefix != "0000" for p in points))
         self.assertTrue(any("書込完了" in message for message in messages))
 
-    def test_force_baseline_update_invalidates_reference_without_changing_it(self):
+    def test_force_gauge_file_update_does_not_move_the_voltage_reference(self):
         ref = self.pin(self.a)
         file = Path(ref["force_sources"]["Drag"]["path"])
         force_csv(file, np.full(100, 10.))
         valid, reason = reference_status(ref, self.settings)
-        self.assertFalse(valid);self.assertIn("力CSV", reason)
+        self.assertTrue(valid)
+        self.assertEqual(read_force_references(calibration_folder(self.a), self.settings)["Drag"]["mean_n"], 10.)
         self.assertEqual(self.store.active(calibration_folder(self.a), self.settings), ref)
 
-    def test_relative_calibration_metadata_and_basis_guard(self):
-        self.add_gravity_to_force_csvs(self.a)
-        settings = replace(self.settings, calibration_force_relative=True)
+    def test_force_gauge_metadata_and_rejection_of_old_relative_calibration(self):
+        self.offset_force_gauge_readings(self.a)
+        settings = self.settings
         points, messages = collect_points(calibration_folder(self.a), settings)
         calibration = build_calibration(self.a.name, points, settings, messages)
         export_calibration(calibration, self.root / "fit", settings)
         file = self.root / "fit" / "calibration_selected.json"
         data = json.loads(file.read_text())
-        self.assertEqual(data["calibration_force_basis"], "relative_0000")
-        self.assertTrue(any(source["force_reference"]["mean_n"] == 3 for source in data["sources"]))
+        self.assertEqual(data["calibration_force_basis"], "csv_value")
+        self.assertEqual(data["force_gauge_reference_readings"]["Drag"]["mean_n"], 3.)
+        self.assertTrue(any(source["force_gauge_reference"]["mean_n"] == 3 for source in data["sources"]))
+        data["calibration_force_basis"] = "relative_0000"
+        file.write_text(json.dumps(data))
         fit = load_fit(file)
         self.assertEqual(fit.force_basis, "relative_0000")
         with self.assertRaisesRegex(DataError, "力の基準"):
@@ -204,16 +207,61 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertNotIn("zero_load_n", restored.limits.__dict__)
 
     def test_reference_force_is_scaled_to_newtons_once(self):
-        self.add_gravity_to_force_csvs(self.a)
-        settings = replace(self.settings, calibration_force_relative=True, force_scale_to_n=9.80665)
+        self.offset_force_gauge_readings(self.a)
+        settings = replace(self.settings, force_scale_to_n=9.80665)
         points, _ = collect_points(calibration_folder(self.a), settings)
         point = next(p for p in points if p.axis == "Drag" and p.prefix == "0100")
-        self.assertAlmostEqual(point.applied[0], 9.80665)
-        self.assertAlmostEqual(point.force.logger_metadata["calibration_force_reference"]["mean_n"], 3 * 9.80665)
+        self.assertAlmostEqual(point.applied[0], 4 * 9.80665)
+        self.assertAlmostEqual(point.force.logger_metadata["force_gauge_baseline"]["mean_n"], 3 * 9.80665)
 
-    def test_invalid_force_basis_setting_is_rejected(self):
-        with self.assertRaises(DataError):
-            replace(self.settings, calibration_force_relative="true").validate()
+    def test_old_setting_is_accepted_but_not_written_back(self):
+        settings = Settings(**{**asdict(self.settings), "calibration_force_relative":True})
+        settings.validate()
+        self.assertNotIn("calibration_force_relative", asdict(settings))
+
+    def test_0000f_is_read_without_a_voltage_pair_and_case_is_ignored(self):
+        folder = calibration_folder(self.a)
+        (folder / "Drag" / "0000.CSV").unlink()
+        force_file = folder / "Drag" / "0000F.csv"
+        force_file.rename(folder / "Drag" / "0000f.CSV")
+        references = read_force_references(folder, self.settings)
+        self.assertEqual(references["Drag"]["status"], "ready")
+        self.assertEqual(references["Drag"]["samples"], 100)
+        self.assertFalse(references["Drag"]["used_for_subtraction"])
+
+    def test_invalid_or_duplicate_0000f_is_reported(self):
+        folder = calibration_folder(self.a)
+        file = folder / "Drag" / "0000F.csv"
+        file.write_text('not a force csv')
+        self.assertEqual(read_force_references(folder, self.settings)["Drag"]["status"], "invalid")
+        force_csv(file, np.zeros(100))
+        force_csv(file.with_name('0000f.CSV'), np.zeros(100))
+        info = read_force_references(folder, self.settings)["Drag"]
+        self.assertEqual(info["status"], "invalid")
+        self.assertIn("重複", info["message"])
+
+    def test_measurement_monitor_detects_reference_add_update_delete_without_refitting(self):
+        settings = replace(self.settings, settle_seconds=0)
+        matrix = self.a.active.matrix.copy()
+        pane = DiagnosticPane.__new__(DiagnosticPane)
+        pane.app = SimpleNamespace(settings=settings, calibrations={self.a.name:self.a}, mode_key="measurement")
+        pane.force_reference_monitor = FileMonitor()
+        pane.force_reference_stable = set();pane.force_reference_context = None
+        updates = []
+        pane.refresh = lambda: updates.append(calibration_alerts(self.a, self.store.limits))
+        pane.poll_force_references()
+        self.assertEqual(self.a.force_references["Drag"]["status"], "ready")
+        file = calibration_folder(self.a) / "Drag" / "0000F.csv"
+        file.unlink();pane.poll_force_references()
+        self.assertEqual(self.a.force_references["Drag"]["status"], "missing")
+        self.assertTrue(any("0000F" in message for message in updates[-1]))
+        force_csv(file, np.full(100, .25));pane.poll_force_references()
+        self.assertEqual(self.a.force_references["Drag"]["status"], "ready")
+        self.assertAlmostEqual(self.a.force_references["Drag"]["mean_n"], .25)
+        self.assertFalse(any("0000F" in message for message in updates[-1]))
+        force_csv(file, np.full(100, .5));pane.poll_force_references()
+        self.assertAlmostEqual(self.a.force_references["Drag"]["mean_n"], .5)
+        np.testing.assert_array_equal(self.a.active.matrix, matrix)
 
     def test_loaded_measurement_is_not_an_automatic_zero_check(self):
         reference = self.pin(self.a)
@@ -344,6 +392,13 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn("基準状態への復帰", pane.banner.get())
         self.assertIn(pane.banner.get(), pane.app.diagnostic_status.get())
         self.assertEqual(self.store.active(calibration_folder(self.a), self.settings), a_ref)
+        missing_file = calibration_folder(self.a) / "Lift" / "0000F.csv"
+        missing_file.unlink()
+        info = read_force_references(calibration_folder(self.a), self.settings)
+        pane.app.calibrations[self.a.name] = Calibration(self.a.name, [], {}, None, [], info)
+        pane.refresh()
+        self.assertIn("0000F", pane.banner.get())
+        self.assertIn("0000F", pane.app.diagnostic_status.get())
 
 
 if __name__ == "__main__":

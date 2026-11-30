@@ -159,9 +159,6 @@ def reference_figure(point, fig=None):
     x = np.arange(1, len(point.force.values) + 1)
     raw = point.force.values[:, 0]
     ax.plot(x, raw, linewidth=0.9, label="raw force CSV")
-    reference = point.force.logger_metadata.get("calibration_force_reference")
-    if reference:
-        ax.plot(x, raw - reference["mean_n"], linewidth=0.9, label="additional force from 0000F")
     ax.axhline(point.applied[0 if point.axis == "Drag" else 1], color="#dc7a20", label="mean used for calibration")
     ax.set(xlabel="Force logger sample (sampling interval not assumed)", ylabel="Applied force [N]")
     ax.grid(alpha=0.25)
