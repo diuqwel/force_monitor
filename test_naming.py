@@ -59,6 +59,58 @@ class NamingTests(unittest.TestCase):
                 row = next(csv.DictReader(f))
             self.assertEqual((row["Repeat"], row["Pair_Status"]), ("CP2", "complete"))
 
+    def test_parent_reads_both_measurement_folders_and_pairs_across_them(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            expected = {root / folder / name for folder, name in (
+                ("force", "force.CSV"), ("force", "force_CP12.CSV"),
+                ("force2", "force2.CSV"), ("force2", "force2_CP12.CSV"))}
+            for path in expected | {root / "force2" / "force2.Ccr", root / "force2" / "unrelated.CSV",
+                                    root / "force2" / "archive" / "force2_CP99.CSV",
+                                    root / "calib_force" / "Lift" / "0000.CSV"}:
+                path.parent.mkdir(parents=True, exist_ok=True);path.touch()
+            selected = candidate_files(root, "measurement", settings=Settings())
+            self.assertEqual(set(selected), expected)
+            groups = group_measurements(selected, Settings())
+            self.assertEqual(list(groups), ["base", "CP12"])
+            self.assertTrue(all(set(pair) == {"normal", "mirror"} for pair in groups.values()))
+            self.assertEqual(set(candidate_files(root / "force2", "measurement", settings=Settings())),
+                             {path for path in expected if path.parent.name == "force2"})
+
+    def test_mirror_only_folder_under_parent_is_discovered(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp);path = root / "force2" / "force2.CSV"
+            path.parent.mkdir();path.touch()
+            self.assertEqual(candidate_files(root, "measurement", settings=Settings()), [path])
+
+    def test_split_folders_respect_custom_templates_and_case(self):
+        settings = replace(Settings(), normal_filename_template="alpha0{cp}.csv",
+                           mirror_filename_template="alpha180{cp}.csv", repeat_marker="-CP")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = {root / "Force" / "ALPHA0-CP2.CSV", root / "FORCE2" / "alpha180-CP2.csv"}
+            for path in paths:
+                path.parent.mkdir();path.touch()
+            selected = candidate_files(root, "measurement", settings=settings)
+            self.assertEqual(set(selected), paths)
+            self.assertEqual(set(group_measurements(selected, settings)["CP2"]), {"normal", "mirror"})
+
+    def test_root_csv_is_read_with_subfolders_and_output_is_excluded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            normal = root / "force.CSV";normal.touch()
+            mirror = root / "force2" / "force2.CSV";mirror.parent.mkdir();mirror.touch()
+            self.assertEqual(set(candidate_files(root, "measurement", settings=Settings())), {normal, mirror})
+            self.assertEqual(candidate_files(root, "measurement", mirror.parent, Settings()), [normal])
+
+    def test_duplicate_measurement_copies_in_separate_folders_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for folder in ("force", "force2"):
+                path = root / folder / "force2.CSV";path.parent.mkdir();path.touch()
+            with self.assertRaisesRegex(DataError, "重複"):
+                candidate_files(root, "measurement", settings=Settings())
+
     def test_per_file_header_rate_used_for_fft_and_export(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

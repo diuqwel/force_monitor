@@ -202,7 +202,7 @@ def group_measurements(paths, settings):
             continue
         group = groups.setdefault(name.repeat_id, {})
         if name.orientation in group:
-            raise DataError(f"同じ位置・繰返し番号のCSVが重複: {group[name.orientation].name} / {Path(path).name}")
+            raise DataError(f"同じ位置・繰返し番号のCSVが重複: {group[name.orientation]} / {Path(path)}")
         group[name.orientation] = Path(path)
     return dict(sorted(groups.items(), key=lambda item: (-1 if item[0] == "base" else int(item[0][2:]))))
 
@@ -841,8 +841,10 @@ def candidate_files(root, mode, output=None, settings=None):
                 if axis.is_dir() and axis.name.lower() in ("drag", "lift"):
                     files.update(p.resolve() for p in axis.iterdir() if p.is_file() and p.suffix.lower() == ".csv")
     else:
-        source = root / "force" if (root / "force").is_dir() else root
-        files.update(p.resolve() for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".csv")
+        # Both orientations may live together or in separate direct child folders.
+        sources = [root] + [p for p in root.iterdir() if p.is_dir() and p.name.casefold() in ("force", "force2")]
+        for source in sources:
+            files.update(p.resolve() for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".csv")
     if output:
         out = Path(output).resolve()
         files = {p for p in files if p != out and out not in p.parents}

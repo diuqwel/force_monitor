@@ -1,0 +1,185 @@
+diff --git a/GRAPH_VIEWER_GUIDE.md b/GRAPH_VIEWER_GUIDE.md
+index 637e6a7..33f8edc 100644
+--- a/GRAPH_VIEWER_GUIDE.md
++++ b/GRAPH_VIEWER_GUIDE.md
+@@ -164,6 +164,8 @@ Windowsでは、ライブラリ導入後にstart_windows.batからも起動で
+ 
+ **操作後の表示**：左の一覧が`force.CSV`、`force2.CSV`、`force_CP1.CSV`等の測定データに切り替わります。上部には選択CSVに実際に適用した校正が表示されます。**［測定の対応表］タブ** では、CP番号ごとの両位置と適用校正を確認できます。
+ 
++順位置を`force`フォルダ、反転位置を`force2`フォルダに分けて保存する場合は、**両フォルダを含む親の実験フォルダを［入力フォルダ］に指定**してください。両フォルダのCSVを読み、同じCP番号で対応付けます。`force2`だけを直接選んだ場合は、そのフォルダ内だけを表示します。従来どおり、両位置のCSVを1つの`force`フォルダへまとめた構成にも対応します。
++
+ | 測定データ | 基本の校正名 | 今回の既存フォルダ名 |
+ |---|---|---|
+ | 順位置：`force.CSV`、`force_CP1.CSV`等 | `calib` | `calib_force` |
+diff --git a/README.md b/README.md
+index a8fa985..91cbbcf 100644
+--- a/README.md
++++ b/README.md
+@@ -103,13 +103,21 @@ $$
+ ## 本測定モード
+ 
+ 1. 校正モードで係数を求めた後、「本測定」に切り替えます。校正結果はアプリの起動中保持します。
+-2. `force` フォルダ、またはその親の実験フォルダを選択します。親フォルダ直下に `force` がある場合は、その中のCSVを読みます。
++2. 順位置と反転位置をまとめて読む場合は、`force`・`force2`を含む親の実験フォルダを選択します。選択フォルダ直下のCSVと、直下の`force`・`force2`内のCSVを読みます。片側だけを見る場合は、その`force`または`force2`フォルダを直接選択します。
+ 3. 「本測定の適用校正」を自動にし、「位置別の校正」の順位置・鏡像反転位置を必要に応じて指定して、「監視開始」を押します。アプリを再起動した場合は「校正DAT/JSONを登録」で2種類の校正を登録し、各位置の欄へ割り当てます。
+ 4. 電圧と力の時系列、各々のFFTまたはPSDを確認します。別の測定ファイルに対する適用校正は、画面上部の表示で確認できます。
+ 
+ 位置の自動判定には「設定」のファイル名テンプレートを使用します。初期値は順位置が `force{cp}.CSV`、鏡像反転位置が `force2{cp}.CSV`、繰返し記号が `_CP` です。`{cp}` は省略または `_CP` と数字に展開され、CPなし・CP0・CP1・CP2・CP12以降を識別します。CPなしはbaseとしてCP0と区別します。例えば `alpha0{cp}.CSV` と `alpha180{cp}.CSV` に変更すると、alpha0_CP3.CSVとalpha180_CP3.CSVが対応します。一般的なワイルドカードの `*` は設定欄へ入力せず、`{cp}` を使用します。
+ 
+-対象外のCSVとCcrファイルは本測定の対象にしません。両位置に一致する曖昧な設定や、CP1とCP01等の同じ位置・番号に対応する重複CSVはエラーにします。既定の自動校正対応は同じ実験フォルダ内に限定します。位置別に外部校正を明示選択した場合はその選択を優先します。「本測定の適用校正」で1つの校正を直接選択した場合は、位置別設定よりその選択を優先して全対象CSVに使用します。
++対象外のCSVとCcrファイルは本測定の対象にしません。両位置に一致する曖昧な設定や、CP1とCP01等の同じ位置・番号に対応する重複CSVはエラーにし、重複した両方のパスを表示します。過去データを置いた下位フォルダは走査しません。既定の自動校正対応は同じ実験フォルダ内に限定します。位置別に外部校正を明示選択した場合はその選択を優先します。「本測定の適用校正」で1つの校正を直接選択した場合は、位置別設定よりその選択を優先して全対象CSVに使用します。
++
++| 保存構成 | 両位置をまとめて読む入力フォルダ |
++|---|---|
++| `実験/force/force.CSV` と `実験/force2/force2.CSV` | `実験` |
++| `実験/force/force.CSV` と `実験/force/force2.CSV` | `実験` または `実験/force` |
++| `実験/force.CSV` と `実験/force2.CSV` | `実験` |
++
++別々のフォルダにある場合も、同じCP番号のCSVを順位置・反転位置のペアとして処理します。監視中に`force2`フォルダやCSVが追加された場合も検出します。フォルダ名の大文字小文字は区別せず、位置の判定は引き続き設定したファイル名テンプレートに従います。
+ 
+ | 測定ファイル | 校正グループ |
+ |---|---|
+diff --git a/core.py b/core.py
+index 2da3c06..44e7708 100644
+--- a/core.py
++++ b/core.py
+@@ -202,7 +202,7 @@ def group_measurements(paths, settings):
+             continue
+         group = groups.setdefault(name.repeat_id, {})
+         if name.orientation in group:
+-            raise DataError(f"同じ位置・繰返し番号のCSVが重複: {group[name.orientation].name} / {Path(path).name}")
++            raise DataError(f"同じ位置・繰返し番号のCSVが重複: {group[name.orientation]} / {Path(path)}")
+         group[name.orientation] = Path(path)
+     return dict(sorted(groups.items(), key=lambda item: (-1 if item[0] == "base" else int(item[0][2:]))))
+ 
+@@ -841,8 +841,10 @@ def candidate_files(root, mode, output=None, settings=None):
+                 if axis.is_dir() and axis.name.lower() in ("drag", "lift"):
+                     files.update(p.resolve() for p in axis.iterdir() if p.is_file() and p.suffix.lower() == ".csv")
+     else:
+-        source = root / "force" if (root / "force").is_dir() else root
+-        files.update(p.resolve() for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".csv")
++        # Both orientations may live together or in separate direct child folders.
++        sources = [root] + [p for p in root.iterdir() if p.is_dir() and p.name.casefold() in ("force", "force2")]
++        for source in sources:
++            files.update(p.resolve() for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".csv")
+     if output:
+         out = Path(output).resolve()
+         files = {p for p in files if p != out and out not in p.parents}
+diff --git a/test_naming.py b/test_naming.py
+index 284bd88..40975e0 100644
+--- a/test_naming.py
++++ b/test_naming.py
+@@ -59,6 +59,58 @@ class NamingTests(unittest.TestCase):
+                 row = next(csv.DictReader(f))
+             self.assertEqual((row["Repeat"], row["Pair_Status"]), ("CP2", "complete"))
+ 
++    def test_parent_reads_both_measurement_folders_and_pairs_across_them(self):
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp)
++            expected = {root / folder / name for folder, name in (
++                ("force", "force.CSV"), ("force", "force_CP12.CSV"),
++                ("force2", "force2.CSV"), ("force2", "force2_CP12.CSV"))}
++            for path in expected | {root / "force2" / "force2.Ccr", root / "force2" / "unrelated.CSV",
++                                    root / "force2" / "archive" / "force2_CP99.CSV",
++                                    root / "calib_force" / "Lift" / "0000.CSV"}:
++                path.parent.mkdir(parents=True, exist_ok=True);path.touch()
++            selected = candidate_files(root, "measurement", settings=Settings())
++            self.assertEqual(set(selected), expected)
++            groups = group_measurements(selected, Settings())
++            self.assertEqual(list(groups), ["base", "CP12"])
++            self.assertTrue(all(set(pair) == {"normal", "mirror"} for pair in groups.values()))
++            self.assertEqual(set(candidate_files(root / "force2", "measurement", settings=Settings())),
++                             {path for path in expected if path.parent.name == "force2"})
++
++    def test_mirror_only_folder_under_parent_is_discovered(self):
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp);path = root / "force2" / "force2.CSV"
++            path.parent.mkdir();path.touch()
++            self.assertEqual(candidate_files(root, "measurement", settings=Settings()), [path])
++
++    def test_split_folders_respect_custom_templates_and_case(self):
++        settings = replace(Settings(), normal_filename_template="alpha0{cp}.csv",
++                           mirror_filename_template="alpha180{cp}.csv", repeat_marker="-CP")
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp)
++            paths = {root / "Force" / "ALPHA0-CP2.CSV", root / "FORCE2" / "alpha180-CP2.csv"}
++            for path in paths:
++                path.parent.mkdir();path.touch()
++            selected = candidate_files(root, "measurement", settings=settings)
++            self.assertEqual(set(selected), paths)
++            self.assertEqual(set(group_measurements(selected, settings)["CP2"]), {"normal", "mirror"})
++
++    def test_root_csv_is_read_with_subfolders_and_output_is_excluded(self):
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp)
++            normal = root / "force.CSV";normal.touch()
++            mirror = root / "force2" / "force2.CSV";mirror.parent.mkdir();mirror.touch()
++            self.assertEqual(set(candidate_files(root, "measurement", settings=Settings())), {normal, mirror})
++            self.assertEqual(candidate_files(root, "measurement", mirror.parent, Settings()), [normal])
++
++    def test_duplicate_measurement_copies_in_separate_folders_are_rejected(self):
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp)
++            for folder in ("force", "force2"):
++                path = root / folder / "force2.CSV";path.parent.mkdir();path.touch()
++            with self.assertRaisesRegex(DataError, "重複"):
++                candidate_files(root, "measurement", settings=Settings())
++
+     def test_per_file_header_rate_used_for_fft_and_export(self):
+         with tempfile.TemporaryDirectory() as temp:
+             root = Path(temp)
+diff --git a/test_workflow.py b/test_workflow.py
+index 03d8205..0733eb5 100644
+--- a/test_workflow.py
++++ b/test_workflow.py
+@@ -4,7 +4,7 @@ import tempfile
+ import unittest
+ import numpy as np
+ from app import analyze, App
+-from core import FileMonitor, Settings, candidate_files, fit_points
++from core import FileMonitor, Settings, candidate_files, fit_points, group_measurements
+ from demo import generate_demo, voltage_csv, force_csv
+ 
+ 
+@@ -80,6 +80,41 @@ class WorkflowTests(unittest.TestCase):
+         fit, _ = app.active_fit(self.folder.parent / "another_experiment" / "force" / "force.CSV")
+         self.assertIsNone(fit)
+ 
++    def test_mirror_folder_added_while_monitoring_is_loaded_and_assigned(self):
++        held = Path(self.temp.name) / "held"
++        held.mkdir()
++        mirrors = list((self.folder / "force").glob("force2*.CSV"))
++        for path in mirrors:path.rename(held / path.name)
++        monitor = FileMonitor()
++        paths = candidate_files(self.folder, "measurement", settings=self.settings)
++        monitor.poll(paths, 1.5, now=0)
++        _, stable, pending, _ = monitor.poll(paths, 1.5, now=2)
++        first = analyze(self.folder, "measurement", self.settings, stable, pending)
++        self.assertEqual(len(first["series"]), 2)
++        self.assertEqual(len(first["warnings"]), 2)
++        mirror_folder = self.folder / "force2";mirror_folder.mkdir()
++        for path in held.iterdir():path.rename(mirror_folder / path.name)
++        paths = candidate_files(self.folder, "measurement", settings=self.settings)
++        changed, _, pending, _ = monitor.poll(paths, 1.5, now=3)
++        self.assertEqual(changed, {mirror_folder / p.name for p in mirrors})
++        self.assertEqual(pending, changed)
++        _, stable, pending, _ = monitor.poll(paths, 1.5, now=5)
++        complete = analyze(self.folder, "measurement", self.settings, stable, pending)
++        self.assertEqual(len(complete["series"]), 4)
++        self.assertEqual(complete["errors"], [])
++        self.assertEqual(complete["warnings"], [])
++        self.assertTrue(all(state == "安定" for state in complete["states"].values()))
++        self.assertTrue(all(set(pair) == {"normal", "mirror"}
++                            for pair in group_measurements(complete["series"], self.settings).values()))
++        app = App.__new__(App);app.settings = self.settings
++        app.mode = Variable("本測定");app.main_model = Variable("自動")
++        app.calibrations = self.analyze_stable()["calibrations"];app.external = {}
++        for path in complete["series"]:
++            expected = "calib_force2" if path.parent == mirror_folder else "calib_force"
++            fit, name = app.active_fit(path)
++            self.assertEqual(name, expected)
++            self.assertIs(fit, app.calibrations[expected].active)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
